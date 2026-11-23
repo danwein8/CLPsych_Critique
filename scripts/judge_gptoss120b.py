@@ -8,11 +8,12 @@ parser, same output format, so eval/judge_agreement.py runs unchanged.
 
 Mirrors the 20b run's generation settings except model and reasoning effort:
   20b (Ollama, recorded from pipelines/llm_judge.py): temperature 0.1,
-    num_predict 3000, think=True, single user message (no system message),
-    num_ctx not set in code (Ollama model default).
-  120b (vLLM): temperature 0.1, max_tokens 2048, reasoning effort "low"
-    passed via chat_template_kwargs={"reasoning_effort": "low"} — the gpt-oss
-    harmony chat template renders "Reasoning: low" into the system channel.
+    num_predict 3000, think=True (gpt-oss default effort = medium), single
+    user message (no system message), num_ctx not set in code.
+  120b (vLLM): temperature 0.1, max_tokens 3000, reasoning effort "medium"
+    (default; the gpt-oss default when think is on) passed via
+    chat_template_kwargs={"reasoning_effort": ...} — the gpt-oss harmony chat
+    template renders "Reasoning: medium" into the system channel.
 
 gpt-oss always emits a reasoning channel, so outputs are passed through
 extract_final() to isolate the final-channel answer before parsing.
@@ -70,6 +71,7 @@ GPTOSS20B_SETTINGS = {
     "num_predict": 3000,
     "num_ctx": "not set in code (Ollama model default)",
     "think": True,
+    "reasoning_effort": "medium (gpt-oss default effort; Ollama think=True)",
     "message_structure": "single user message (rubric + context); no system message",
     "parser": "json.loads on full content; fallback to last {...} block; one retry",
 }
@@ -200,10 +202,11 @@ def generate_vllm(work, args):
     messages = [[{"role": "user", "content": w["prompt"]}] for w in work]
     print(f"[judge-120b] generation started: {len(messages)} prompts, "
           f"max_tokens={args.max_tokens}, temperature={args.temperature}, "
-          f"reasoning_effort=low")
+          f"reasoning_effort={args.reasoning_effort}")
     try:
         outputs = llm.chat(messages, sampling_params=sp,
-                            chat_template_kwargs={"reasoning_effort": "low"})
+                            chat_template_kwargs={"reasoning_effort":
+                                                 args.reasoning_effort})
     except TypeError:
         # Older vLLM without chat_template_kwargs passthrough.
         outputs = llm.chat(messages, sampling_params=sp)
@@ -213,8 +216,8 @@ def generate_vllm(work, args):
 
 def render_first_prompt(args, work):
     """In --limit runs: render the first prompt through the tokenizer's chat
-    template with reasoning_effort='low' and print it, so 'Reasoning: low'
-    can be confirmed before spending GPU time."""
+    template with the configured reasoning effort and print it, so
+    'Reasoning: <effort>' can be confirmed before spending GPU time."""
     prompt = work[0]["prompt"]
     if args.mock:
         print("[judge-120b] --limit prompt render skipped in --mock (no tokenizer).")
@@ -225,14 +228,15 @@ def render_first_prompt(args, work):
         rendered = tok.apply_chat_template(
             [{"role": "user", "content": prompt}],
             add_generation_prompt=True, tokenize=False,
-            reasoning_effort="low")
+            reasoning_effort=args.reasoning_effort)
         print("[judge-120b] ---- first prompt rendered through chat template ----")
         print(rendered[:800])
         print("[judge-120b] ---- end rendered prompt (first 800 chars) ----")
-        if "Reasoning: low" in rendered:
-            print("[judge-120b] 'Reasoning: low' PRESENT in rendered template.")
+        marker = f"Reasoning: {args.reasoning_effort}"
+        if marker in rendered:
+            print(f"[judge-120b] '{marker}' PRESENT in rendered template.")
         else:
-            print("[judge-120b] WARNING: 'Reasoning: low' NOT found in rendered "
+            print(f"[judge-120b] WARNING: '{marker}' NOT found in rendered "
                   "template — chat_template_kwargs may not be honored; check the "
                   "vLLM gpt-oss path.")
     except Exception as e:
@@ -360,8 +364,13 @@ def main():
     p.add_argument("--out_dir", default=None,
                    help="default outputs/llm_judge_gptoss120b_<timestamp>/")
     p.add_argument("--max_model_len", type=int, default=16384)
-    p.add_argument("--max_tokens", type=int, default=2048)
+    p.add_argument("--max_tokens", type=int, default=3000,
+                   help="matches the 20b run's Ollama num_predict=3000")
     p.add_argument("--temperature", type=float, default=0.1)
+    p.add_argument("--reasoning_effort", choices=["low", "medium", "high"],
+                   default="medium",
+                   help="gpt-oss reasoning effort (default medium = gpt-oss "
+                        "default effort, matching the 20b Ollama think=True run)")
     p.add_argument("--limit", type=int, default=0,
                    help="run only the first N prompts")
     p.add_argument("--mock", action="store_true",
@@ -458,10 +467,12 @@ def main():
         "max_model_len": args.max_model_len,
         "temperature": args.temperature,
         "reasoning": {
-            "effort": "low",
-            "passed_via": 'llm.chat(..., chat_template_kwargs={"reasoning_effort": "low"}) '
-                         "— vLLM 0.32 gpt-oss harmony chat template renders "
-                         "'Reasoning: low' into the system channel",
+            "effort": args.reasoning_effort,
+            "passed_via": ('llm.chat(..., chat_template_kwargs='
+                           '{"reasoning_effort": "%s"}) — vLLM 0.32 gpt-oss '
+                           "harmony chat template renders 'Reasoning: %s' into "
+                           "the system channel"
+                           % (args.reasoning_effort, args.reasoning_effort)),
             "extraction": "extract_final(): text after the last final-channel "
                           "marker; handles raw harmony markers and pre-stripped output",
         },

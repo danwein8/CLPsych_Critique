@@ -37,8 +37,8 @@ python scripts/judge_gptoss120b.py --limit 4
 ```
 
 Before generating, this renders the first prompt through the tokenizer chat
-template with `reasoning_effort="low"` and prints it — confirm the rendered
-template contains `Reasoning: low`. Outputs land in
+template with `reasoning_effort="medium"` (the default) and prints it — confirm
+the rendered template contains `Reasoning: medium`. Outputs land in
 `outputs/llm_judge_gptoss120b_<timestamp>/` with 4 rows.
 
 ## 3. Full run
@@ -86,9 +86,11 @@ python eval/judge_agreement.py \
 ## Notes
 
 - Mirrored from the 20b run: temperature 0.1, single user message (no system
-  message), same parser and rubric. Differences: model, and reasoning effort
-  "low" via `chat_template_kwargs={"reasoning_effort": "low"}` (vs. Ollama
-  `think=True`); max_tokens 2048 (vs. num_predict 3000).
+  message), same parser and rubric, max_tokens 3000 (= Ollama num_predict 3000),
+  and reasoning effort "medium" (= gpt-oss default effort, matching Ollama
+  `think=True`) via `chat_template_kwargs={"reasoning_effort": "medium"}`.
+  Override with `--reasoning_effort {low,medium,high}`. The only remaining
+  difference is the model itself.
 - The 30 human-eval post ids are embedded in the script, so the human
   annotation files do not need to be on the cluster.
 - Never write into the 20b output folder (`outputs/llm_judge_gptoss*`); the
