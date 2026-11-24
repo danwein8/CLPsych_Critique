@@ -94,4 +94,69 @@ python eval/judge_agreement.py \
 - The 30 human-eval post ids are embedded in the script, so the human
   annotation files do not need to be on the cluster.
 - Never write into the 20b output folder (`outputs/llm_judge_gptoss*`); the
-  script refuses a non-empty output directory.
+  script refuses a non-empty output directory unless it contains a
+  `raw_outputs.jsonl` to resume from (per-system checkpointing, see J4).
+
+## 6. J3 — repeat seeds on the 120 human-eval prompts (new 2026-11-24)
+
+Same run as §3 with `--seed 1` and `--seed 2` (seed 0 = the completed run in
+`outputs/llm_judge_gptoss120b_20261123-185231/`). Temperature 0.1 still
+samples, so different seeds give different draws; the seed is passed to the
+vLLM engine and logged in `settings.json`. Two new timestamped folders:
+
+```bash
+python scripts/judge_gptoss120b.py --seed 1
+python scripts/judge_gptoss120b.py --seed 2
+```
+
+(No preflight needed if §1 already passed; optionally `--limit 4` first.)
+Scp both folders back; the J3 analysis (agreement across the 3 seeds,
+ICC(2,1) + exact match per question, and the range of judge-human agreement
+across seeds) runs locally from the three `llm_judge.csv` files.
+
+## 7. J4 — judge on all systems over all 199 gold posts (new 2026-11-24)
+
+18 systems x 199 posts = 3582 judgments (ST-Baseline, ST-top1..ST-top6,
+ST-top2 (8B), Ours Rand/St / Gold/St / Gold/Rd / Gold (ZS) — NEW-prompt files,
+matching the paper's Table 3/11 ours rows —, Gold (summary) as the reference
+sanity row, Constant-B, Constant-C, Constant-U1..U3; Empty excluded). The
+post set is the 199 dev.json posts with gold summaries.
+
+First make sure the cluster's `eval_systems/` contains the three off-topic
+constant files (regenerate locally if missing — run from the repo root, then
+scp):
+
+```bash
+python pipelines/make_degenerate_baselines.py \
+    --task_b_results outputs/sweep_rerun/task_b_results_gold_structural_20260824-010147.json \
+    --output_dir eval_systems --skip_default_baselines \
+    --extra_constant "constant-u1=The meeting has been moved to Thursday afternoon in the main conference room." \
+    --extra_constant "constant-u2=Fresh tomatoes and basil make a simple summer pasta sauce." \
+    --extra_constant "constant-u3=The train to the city center departs every morning at eight o'clock."
+```
+
+Preflight (checks 199 posts x 18 systems = 3582 + gold summary/evidence for
+every post):
+
+```bash
+python scripts/judge_gptoss120b.py --check --systems rebuttal_all --posts all
+```
+
+Smoke (first 4 prompts, still renders the chat template):
+
+```bash
+python scripts/judge_gptoss120b.py --systems rebuttal_all --posts all --limit 4
+```
+
+Full run (per-system batches; each system's raw output is flushed to
+`raw_outputs.jsonl` as it finishes, so a crash keeps everything done; re-run
+the SAME command to resume — completed items are skipped):
+
+```bash
+python scripts/judge_gptoss120b.py --systems rebuttal_all --posts all --seed 0
+```
+
+Long: ~30x the 120-prompt run (~2-3 h on 2x A40). Scp the folder back; the
+J4 analyses (system means, rank correlations vs CS/CT/EA/fidelity, Table 13
+equivalent with the judge as rater, sanity rows) run locally.
+

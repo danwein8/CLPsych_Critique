@@ -48,8 +48,14 @@ def add(paper_name, repo_label, output_file, cs_file, fid_file, input_type,
     })
 
 
-ST_FLAG = ("ST-topN numbering not derivable from the repo; user must confirm "
-           "the paper's rank->system mapping")
+ST_FLAG = ""
+# ST-topN mapping (user-confirmed 2026-11-24; identical to the DISPLAY map in
+# figure_generators/figure_generator.py):
+ST_NAME = {
+    "BLUE": "ST-top1 (BLUE)", "eaionflux": "ST-top2 (70B)",
+    "aquarius": "ST-top3 (Aquarius)", "bulusi": "ST-top4 (BULUSI)",
+    "ism": "ST-top5 (ISM)", "uottawa_s2": "ST-top6 (uOttawa)",
+}
 INPUTS = {
     "BLUE": "team submission (own design; summaries regenerated 2026-10-25 from the July 23 run CSV)",
     "bulusi": "gold spans + polarity + 5 retrieved demonstrations (contriever top-50 -> ms-marco rerank); Qwen2.5-72B",
@@ -62,10 +68,9 @@ INPUTS = {
 
 for label in ["BLUE", "BASELINE", "bulusi", "aquarius", "ism", "uottawa_s2",
               "eaionflux"]:
-    st_name = "ST-Baseline" if label == "BASELINE" else f"ST-top? ({label})"
+    st_name = "ST-Baseline" if label == "BASELINE" else ST_NAME[label]
     add(st_name, label, f"eval_systems/{label}.json", CLUSTER_CS,
-        CLUSTER_FID_PER, INPUTS[label], "-",
-        ST_FLAG if label != "BASELINE" else "")
+        CLUSTER_FID_PER, INPUTS[label], "-", ST_FLAG)
 
 # ST-top2 (8B): the human-evaluated EAIonFlux outputs
 add("ST-top2 (8B)", "eaionflux_8b", "outputs/eaion_flux/aeion-flux_task-b-k5.json",
@@ -73,7 +78,7 @@ add("ST-top2 (8B)", "eaionflux_8b", "outputs/eaion_flux/aeion-flux_task-b-k5.jso
     "outputs/abcd_fidelity_random/abcd_fidelity_per_summary.csv (EAIonFlux rows)",
     INPUTS["eaionflux"] + " -- June llama3.1:8b run", "old (June run)",
     "THIS is the EAIonFlux version the human raters and both LLM judges scored; "
-    "the 70B cluster rerun is the 'eaionflux' row above")
+    "the 70B cluster rerun is the ST-top2 (70B) row")
 
 # Ours rows - old vs new prompt, both mapped
 ours = [
@@ -266,8 +271,8 @@ CS_LABEL = {"BASELINE": "official_baseline", "constant": "constant_post",
             "gold-summary": "gold"}
 for label in ["BLUE", "BASELINE", "bulusi", "aquarius", "ism", "uottawa_s2",
               "eaionflux"]:
-    paper_name = "ST-Baseline" if label == "BASELINE" else f"ST-top? ({label})"
-    flags = "" if label == "BASELINE" else ST_FLAG
+    paper_name = "ST-Baseline" if label == "BASELINE" else ST_NAME[label]
+    flags = ""
     add_table(paper_name, cs_off[CS_LABEL.get(label, label)],
               "outputs/results/official_summary_task_b_all.csv",
               (fid_cluster.loc[label, "recall"], fid_cluster.loc[label, "precision"],
@@ -280,7 +285,7 @@ add_table("ST-top2 (8B)",
           "results_dev_2026-06-28_22-44-44.csv",
           fid_local("outputs/abcd_fidelity_random/abcd_fidelity_by_system.csv", "EAIonFlux"),
           "old (June run)", "human-eval/judge version")
-add_table("ST-top2 (70B) = eaionflux", cs_off["eaionflux"],
+add_table("ST-top2 (70B)", cs_off["eaionflux"],
           "outputs/results/official_summary_task_b_all.csv",
           (fid_cluster.loc["eaionflux", "recall"], fid_cluster.loc["eaionflux", "precision"],
            fid_cluster.loc["eaionflux", "f1"], CLUSTER_FID), "-", "")
@@ -334,9 +339,13 @@ add_table("Ours Gold/Rd", cs_off["gold_rand-retr"],
           (fid_cluster.loc["gold_rand-retr", "recall"], fid_cluster.loc["gold_rand-retr", "precision"],
            fid_cluster.loc["gold_rand-retr", "f1"], CLUSTER_FID), "new",
           "see phase0_goldrd_check.csv")
+BASELINE_PAPER_NAME = {"gold-summary": "Gold", "constant": "Constant-B",
+                       "empty": "Empty", "constant_timeline": "Constant-C",
+                       "gold_timeline": "Gold (TL)"}
 for b in ["gold-summary", "constant", "empty", "constant_timeline", "gold_timeline"]:
     nm = cs_off[CS_LABEL.get(b, b)]
-    add_table(b, nm, "outputs/results/official_summary_task_b_all.csv",
+    add_table(BASELINE_PAPER_NAME[b], nm,
+              "outputs/results/official_summary_task_b_all.csv",
               (fid_cluster.loc[b, "recall"], fid_cluster.loc[b, "precision"],
                fid_cluster.loc[b, "f1"], CLUSTER_FID), "-", "")
 
@@ -522,4 +531,45 @@ for c in JC:
 pd.DataFrame(out).to_csv(os.path.join(OUT, "phase0_table14_check.csv"), index=False)
 print("wrote phase0_table14_check.csv")
 print(pd.DataFrame(out)[["question", "n", "match"]].to_string(index=False))
+
+# ────────────────────────────────────────────────────────────────────────────
+# 6. Follow-up (2026-11-24): Table 13 recomputed with the CORRECTED human
+#    consensus (3 raters, q3c typo-alias applied - the Table 14 consensus),
+#    against the paper's stored correlations. The paper's Table 13 q3c column
+#    for Ours used a 2-rater consensus (sophie's typo column not aliased).
+# ────────────────────────────────────────────────────────────────────────────
+hcons2 = human_consensus().reset_index()
+scores_h2 = pd.read_csv("outputs/final_analysis/human_vs_metrics/instance_scores.csv")
+sysmap2 = {"aeion-flux_task-b-k5": "EAIonFlux",
+           "baseline-task-b_baseline-task-b": "Official_baseline",
+           "blue-task-b_blue-task-b": "BLUE", "random_structural": "Ours"}
+scores_h2["sys"] = scores_h2["system"].map(sysmap2)
+jm = scores_h2.merge(hcons2, left_on=["sys", "instance"],
+                     right_on=["system", "post_id"])
+stored13 = pd.read_csv("outputs/final_analysis/human_vs_metrics/instance_correlations.csv")
+corr_rows = []
+for c in JC:
+    for mc in METRIC_COLS:
+        pair = jm[[mc, c]].dropna()
+        if len(pair) >= 3 and pair[c].nunique() > 1 and pair[mc].nunique() > 1:
+            rho, p = spearmanr(pair[c], pair[mc])
+        else:
+            rho, p = float("nan"), float("nan")
+        srow = stored13[(stored13["human"] == "human::" + c) & (stored13["metric"] == mc)]
+        rho_paper = float(srow["rho"].iloc[0]) if len(srow) else float("nan")
+        corr_rows.append({
+            "question": c, "metric": mc, "n": len(pair),
+            "rho_corrected_consensus": round(rho, 6), "rho_paper": rho_paper,
+            "delta": round(rho - rho_paper, 6) if rho == rho else float("nan"),
+            "changed": abs(rho - rho_paper) > 1e-6 if rho == rho else True,
+            "p_value": p,
+        })
+t13c = pd.DataFrame(corr_rows)
+t13c.to_csv(os.path.join(OUT, "phase0_table13_q3c_corrected.csv"), index=False)
+print("\nwrote phase0_table13_q3c_corrected.csv")
+changed = t13c[t13c["changed"]]
+print(f"  cells changed vs paper: {len(changed)} (expect the 6 q3c cells)")
+print(changed[["question", "metric", "rho_corrected_consensus", "rho_paper",
+               "delta"]].to_string(index=False))
+
 print("\nPhase 0 DONE")

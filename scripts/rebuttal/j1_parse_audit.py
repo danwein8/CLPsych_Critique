@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pandas as pd
 from common import (JC, JUDGE_20B_1LLM, JUDGE_20B_PAPER, JUDGE_20B_PER_SUMMARY,
-                    JUDGE_20B_FULLRUN, REPO_ROOT, human_consensus, load_judge_raw,
+                    JUDGE_20B_FULLRUN, REPO_ROOT, human_consensus,
+                    judge_consensus, load_judge_raw,
                     out_dir, summary_lengths)
 from scipy.stats import mannwhitneyu
 
@@ -150,3 +151,93 @@ print("\nNOTE: raw 20b generations were not saved (pipelines/llm_judge.py writes
       "only the parsed CSV), so failures cannot be re-parsed leniently; the "
       "classification above is the missing-value pattern of the parsed file. "
       "The 120b run DID save raw_outputs.jsonl (0 truncated, 0 unparsed).")
+
+# ── extension (2026-11-24): per-row / per-question breakdown ─────────────────
+# (a) the 32 failed rows with the exact fields missing on each side
+frows = []
+for idx in failed_idx:
+    row = j_idx.loc[idx]
+    rec = {"system": idx[0], "post_id": idx[1]}
+    for c in JC:
+        short = c.split("_")[0]
+        rec[f"human_{short}_NA"] = int(pd.isna(hcons.loc[idx, c]))
+        if c == "q3d_polarity_correctness":
+            rec["judge_q3d_0of0"] = int(str(row[c]).strip() == "0/0")
+            rec[f"judge_{short}_missing"] = int(pd.isna(row[c])
+                                                and str(row[c]).strip() != "0/0")
+        else:
+            rec[f"judge_{short}_missing"] = int(pd.isna(row[c]))
+    rec["failure_mode"] = " + ".join(components[idx])
+    frows.append(rec)
+pd.DataFrame(frows).to_csv(os.path.join(OUT, "j1_failed_rows.csv"), index=False)
+print(f"\nwrote j1_failed_rows.csv ({len(frows)} rows)")
+
+# per-system x per-question missing counts (human NA / judge missing)
+qrows = []
+for s in order:
+    for c in JC:
+        short = c.split("_")[0]
+        h_n = int(pd.isna(hcons.xs(s, level="system")[c]).sum())
+        j_n = int(jraw[jraw["system"] == s][c].isna().sum())
+        qrows.append({"system": s, "question": c,
+                      "human_NA": h_n, "judge_missing": j_n})
+print("wrote j1_failures_by_system_question.csv")
+pd.DataFrame(qrows).to_csv(os.path.join(OUT, "j1_failures_by_system_question.csv"),
+                           index=False)
+
+# (b) overlap: the 28 judge q3a failures (all ST-top1/BLUE) vs the 14 items
+#     humans marked q3a NA
+judge_q3a_fail = {i for i, comp in components.items()
+                  if "judge q3a missing or NS" in comp}
+human_q3a_na = {i for i in hcons.index if pd.isna(hcons.loc[i, "q3a_dominant_self_state"])}
+overlap = judge_q3a_fail & human_q3a_na
+pd.DataFrame([{
+    "n_judge_q3a_failed": len(judge_q3a_fail),
+    "n_human_q3a_NA": len(human_q3a_na),
+    "n_overlap": len(overlap),
+    "judge_only": len(judge_q3a_fail - human_q3a_na),
+    "human_only": len(human_q3a_na - judge_q3a_fail),
+    "overlap_ids": "; ".join(sorted(f"{i[0]}/{i[1]}" for i in overlap)),
+    "human_only_ids": "; ".join(sorted(f"{i[0]}/{i[1]}" for i in (human_q3a_na - judge_q3a_fail))),
+}]).to_csv(os.path.join(OUT, "j1_q3a_overlap.csv"), index=False)
+print("wrote j1_q3a_overlap.csv")
+print(f"  judge q3a failures {len(judge_q3a_fail)} ∩ human q3a NA {len(human_q3a_na)}"
+      f" = {len(overlap)} (judge-only {len(judge_q3a_fail - human_q3a_na)}, "
+      f"human-only {len(human_q3a_na - judge_q3a_fail)})")
+
+# (c)+(d) Table-14 statistics with PER-QUESTION n (pairwise) alongside the
+#     listwise n=88 version, per question.
+from judge_agreement import icc_full  # noqa: E402
+from scipy.stats import spearmanr  # noqa: E402
+
+j20cons = judge_consensus(JUDGE_20B_PAPER)
+listwise = pd.DataFrame(index=hcons.index)
+for c in JC:
+    listwise[c + "_h"] = hcons[c]
+    listwise[c + "_j"] = j20cons[c]
+listwise = listwise.dropna()  # the 88
+arows = []
+for c in JC:
+    # pairwise: all items with both human and 20b values for this question
+    pair = pd.DataFrame({"h": hcons[c], "j": j20cons[c]}).dropna()
+    # listwise: same stats restricted to the 88
+    sub = listwise[[c + "_h", c + "_j"]]
+    rec = {"question": c, "n_pairwise": len(pair), "n_listwise": len(sub)}
+    for tag, dfp in [("pairwise", pair), ("listwise", sub)]:
+        h, j = dfp.iloc[:, 0], dfp.iloc[:, 1]
+        if len(dfp) >= 3 and h.nunique() > 1 and j.nunique() > 1:
+            icc = icc_full(dfp.to_numpy())
+            rho, p = spearmanr(h, j)
+            rec[f"icc2_1_{tag}"] = round(icc["ICC2_1"], 6)
+            rec[f"spearman_rho_{tag}"] = round(rho, 6)
+            rec[f"spearman_p_{tag}"] = p
+        else:
+            rec[f"icc2_1_{tag}"] = float("nan")
+            rec[f"spearman_rho_{tag}"] = float("nan")
+            rec[f"spearman_p_{tag}"] = float("nan")
+    arows.append(rec)
+agree_q = pd.DataFrame(arows)
+agree_q.to_csv(os.path.join(OUT, "j1_agreement_per_question.csv"), index=False)
+print("wrote j1_agreement_per_question.csv")
+print(agree_q.round(4).to_string(index=False))
+

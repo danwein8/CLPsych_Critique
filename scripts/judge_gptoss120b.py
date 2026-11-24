@@ -45,7 +45,35 @@ DEFAULT_SYSTEMS = [
     ("Ours", "clpsych2025/evaluation/official_run/random_structural.json"),
 ]
 
+# J4 (rebuttal): all systems judged over all 199 gold posts. Ours rows use the
+# NEW-prompt files (the paper's Table 3/11 Rand/St + Gold/St rows); ST-top2 is
+# judged in BOTH sizes; "Gold (summary)" is added as the reference sanity row
+# (the judge should rate it highest) alongside "Ours Gold (ZS)".
+REBUTTAL_SYSTEMS = [
+    ("ST-Baseline", "eval_systems/BASELINE.json"),
+    ("ST-top1 (BLUE)", "eval_systems/BLUE.json"),
+    ("ST-top2 (70B)", "eval_systems/eaionflux.json"),
+    ("ST-top2 (8B)", "outputs/eaion_flux/aeion-flux_task-b-k5.json"),
+    ("ST-top3 (Aquarius)", "eval_systems/aquarius.json"),
+    ("ST-top4 (BULUSI)", "eval_systems/bulusi.json"),
+    ("ST-top5 (ISM)", "eval_systems/ism.json"),
+    ("ST-top6 (uOttawa)", "eval_systems/uottawa_s2.json"),
+    ("Ours Rand/St", "eval_systems/random_structural_newprompt.json"),
+    ("Ours Gold/St", "eval_systems/gold_structural_newprompt.json"),
+    ("Ours Gold/Rd", "eval_systems/gold_rand-retr.json"),
+    ("Ours Gold (ZS)", "eval_systems/gold_zeroshot.json"),
+    ("Gold (summary)", "eval_systems/baseline_goldsummary.json"),
+    ("Constant-B", "eval_systems/baseline_constant.json"),
+    ("Constant-C", "eval_systems/constant-timeline.json"),
+    ("Constant-U1", "eval_systems/constant-u1.json"),
+    ("Constant-U2", "eval_systems/constant-u2.json"),
+    ("Constant-U3", "eval_systems/constant-u3.json"),
+]
+
+SYSTEM_SETS = {"human_eval": DEFAULT_SYSTEMS, "rebuttal_all": REBUTTAL_SYSTEMS}
+
 POST_DATA = "post_data.csv"
+GOLD_FILE = "clpsych2025/evaluation/data/dev.json"
 
 # The 30 human-eval posts (verified identical to rHuman_evals/N_*.csv post sets).
 HUMAN_EVAL_POSTS = [
@@ -142,18 +170,41 @@ def parse_judgment(final_text):
 
 # ── Prompt building ────────────────────────────────────────────────────────
 
-def build_work(posts, limit):
-    """Return list of work dicts {system, post_id, prompt} for the 30 posts
-    x 4 systems, restricted to the 30 human-eval posts."""
+def load_gold_post_ids(gold_file):
+    """The 199 evaluated post ids, mirroring the official scorer's schema:
+    gold[timeline]["timeline_level"]["post_ids"] with non-empty
+    ["post_level"][post_id]["summary_sents"] (same logic as
+    eval/task31_eval.py:load_gold_post_summaries)."""
+    with open(gold_file, "r", encoding="utf-8") as f:
+        gold_data = json.load(f)
+    ids = set()
+    for timeline_id in sorted(gold_data.keys()):
+        datum = gold_data[timeline_id]
+        for post_id in datum["timeline_level"]["post_ids"]:
+            if datum["post_level"][post_id].get("summary_sents", []):
+                ids.add(str(post_id))
+    return ids
+
+
+def resolve_post_set(posts_mode):
+    if posts_mode == "human_eval":
+        return set(HUMAN_EVAL_POSTS), 30
+    return load_gold_post_ids(os.path.join(REPO_ROOT, GOLD_FILE)), 199
+
+
+def build_work(posts, systems, post_ids, expected_per_system, limit):
+    """Return list of work dicts {system, post_id, prompt}, grouped by system
+    (each system's posts contiguous), restricted to post_ids."""
     work = []
-    for label, path in DEFAULT_SYSTEMS:
+    for label, path in systems:
         rows = load_summaries(os.path.join(REPO_ROOT, path), label)
-        kept = [r for r in rows if r["post_id"] in HUMAN_EVAL_POSTS
+        kept = [r for r in rows if r["post_id"] in post_ids
                 and r["post_id"] in posts]
-        if len(kept) != 30:
+        if len(kept) != expected_per_system:
+            missing = sorted(post_ids - {r["post_id"] for r in kept})[:5]
             raise SystemExit(
-                f"{label}: expected 30 human-eval summaries, got {len(kept)} "
-                f"(missing posts: {sorted(set(HUMAN_EVAL_POSTS) - {r['post_id'] for r in kept})[:5]}...)")
+                f"{label}: expected {expected_per_system} summaries in the post "
+                f"set, got {len(kept)} (missing e.g.: {missing}...)")
         for r in kept:
             info = posts[r["post_id"]]
             work.append({
@@ -168,7 +219,7 @@ def build_work(posts, limit):
 
 # ── Backends ────────────────────────────────────────────────────────────────
 
-def generate_mock(work):
+def generate_mock_chunk(work, base_index=0):
     """Deterministic fake outputs shaped like raw gpt-oss output (channel
     markers included) so the whole pipeline runs without vLLM. Scores vary
     with the item index so downstream correlation scripts see variation
@@ -176,42 +227,49 @@ def generate_mock(work):
     outs = []
     for i in range(len(work)):
         payload = json.dumps({
-            "q1_overall_quality": 2 + i % 4, "q2_no_contradiction": 2 + i % 4,
-            "q3_coverage": 2 + (i + 1) % 4, "q3a_dominant_self_state": i % 3,
-            "q3b_element_recall": f"{1 + i % 3}/{4 + i % 2}",
-            "q3c_unsupported_elements": i % 3,
-            "q3d_polarity_correctness": f"{1 + i % 2}/2",
+            "q1_overall_quality": 2 + (base_index + i) % 4,
+            "q2_no_contradiction": 2 + (base_index + i) % 4,
+            "q3_coverage": 2 + (base_index + i + 1) % 4,
+            "q3a_dominant_self_state": (base_index + i) % 3,
+            "q3b_element_recall": f"{1 + (base_index + i) % 3}/{4 + (base_index + i) % 2}",
+            "q3c_unsupported_elements": (base_index + i) % 3,
+            "q3d_polarity_correctness": f"{1 + (base_index + i) % 2}/2",
         })
-        raw = (f"analysis: mock reasoning {i}<|end|><|start|>assistant"
+        raw = (f"analysis: mock reasoning {base_index + i}<|end|><|start|>assistant"
                f"<|channel|>final<|message|>{payload}")
         outs.append({"text": raw, "finish_reason": "stop"})
     return outs
 
 
-def generate_vllm(work, args):
+def make_vllm_backend(args):
+    """Load vLLM once; return run(chunk) generating a system's prompts."""
     from vllm import LLM, SamplingParams  # lazy import
     print(f"[judge-120b] loading model: {args.model_path} (tp={args.tp}, "
-          f"max_model_len={args.max_model_len})")
+          f"max_model_len={args.max_model_len}, seed={args.seed})")
     llm = LLM(model=args.model_path,
               tensor_parallel_size=args.tp,
               max_model_len=args.max_model_len,
               gpu_memory_utilization=0.9,
               disable_custom_all_reduce=True,
-              seed=0)
+              seed=args.seed)
     sp = SamplingParams(temperature=args.temperature, max_tokens=args.max_tokens)
-    messages = [[{"role": "user", "content": w["prompt"]}] for w in work]
-    print(f"[judge-120b] generation started: {len(messages)} prompts, "
-          f"max_tokens={args.max_tokens}, temperature={args.temperature}, "
-          f"reasoning_effort={args.reasoning_effort}")
-    try:
-        outputs = llm.chat(messages, sampling_params=sp,
-                            chat_template_kwargs={"reasoning_effort":
-                                                 args.reasoning_effort})
-    except TypeError:
-        # Older vLLM without chat_template_kwargs passthrough.
-        outputs = llm.chat(messages, sampling_params=sp)
-    return [{"text": o.outputs[0].text,
-             "finish_reason": o.outputs[0].finish_reason} for o in outputs]
+
+    def run(work):
+        messages = [[{"role": "user", "content": w["prompt"]}] for w in work]
+        print(f"[judge-120b] generating {len(messages)} prompts "
+              f"(max_tokens={args.max_tokens}, temperature={args.temperature}, "
+              f"reasoning_effort={args.reasoning_effort}, seed={args.seed})")
+        try:
+            outputs = llm.chat(messages, sampling_params=sp,
+                                chat_template_kwargs={"reasoning_effort":
+                                                     args.reasoning_effort})
+        except TypeError:
+            # Older vLLM without chat_template_kwargs passthrough.
+            outputs = llm.chat(messages, sampling_params=sp)
+        return [{"text": o.outputs[0].text,
+                 "finish_reason": o.outputs[0].finish_reason} for o in outputs]
+
+    return run
 
 
 def render_first_prompt(args, work):
@@ -284,27 +342,42 @@ def run_check(args):
         check(f"{POST_DATA} loads", len(posts) > 0, f"{len(posts)} posts")
     except Exception as e:
         check(f"{POST_DATA} loads", False, str(e))
+
+    if args.posts == "human_eval":
+        post_ids, expected = set(HUMAN_EVAL_POSTS), 30
+    else:
+        try:
+            post_ids = load_gold_post_ids(os.path.join(REPO_ROOT, GOLD_FILE))
+            expected = 199
+            check(f"{GOLD_FILE}: 199 evaluated posts", len(post_ids) == 199,
+                  f"{len(post_ids)}")
+        except Exception as e:
+            check(f"{GOLD_FILE} loads", False, str(e))
+            post_ids, expected = set(), 199
+    missing_gold = [p for p in sorted(post_ids)[:10] if posts is None or p not in posts]
+    check(f"all {expected} posts in the post set have gold summary + evidence in {POST_DATA}",
+          not missing_gold,
+          f"missing (first 10): {missing_gold}" if missing_gold else f"{len(post_ids)}/{expected}")
+
+    systems = SYSTEM_SETS[args.systems]
+    n_expected_total = expected * len(systems)
     total = 0
-    for label, path in DEFAULT_SYSTEMS:
+    for label, path in systems:
         full = os.path.join(REPO_ROOT, path)
         if not os.path.isfile(full):
             check(f"{label} file exists", False, full)
             continue
         try:
             rows = load_summaries(full, label)
-            kept = [r for r in rows if r["post_id"] in HUMAN_EVAL_POSTS
+            kept = [r for r in rows if r["post_id"] in post_ids
                     and r["post_id"] in posts] if posts else []
-            check(f"{label}: 30 human-eval summaries", len(kept) == 30,
-                  f"{len(kept)}/30")
+            check(f"{label}: {expected} summaries in the post set",
+                  len(kept) == expected, f"{len(kept)}/{expected}")
             total += len(kept)
         except Exception as e:
             check(f"{label} loads", False, str(e))
-    check("120 summaries total (30 posts x 4 systems)", total == 120,
-          f"{total}/120")
-    missing_posts = [p for p in HUMAN_EVAL_POSTS
-                     if posts is None or p not in posts]
-    check("all 30 human-eval posts have gold summary + evidence",
-          not missing_posts, f"missing: {missing_posts}" if missing_posts else "30/30")
+    check(f"{n_expected_total} summaries total ({expected} posts x {len(systems)} systems)",
+          total == n_expected_total, f"{total}/{n_expected_total}")
 
     # 3. Environment variables
     for var in ENV_VARS:
@@ -371,6 +444,18 @@ def main():
                    default="medium",
                    help="gpt-oss reasoning effort (default medium = gpt-oss "
                         "default effort, matching the 20b Ollama think=True run)")
+    p.add_argument("--seed", type=int, default=0,
+                   help="vLLM engine seed, logged in settings.json (J3: pass "
+                        "1 and 2 for the repeat-seed runs; temperature 0.1 "
+                        "still samples, so different seeds give different draws)")
+    p.add_argument("--systems", choices=sorted(SYSTEM_SETS.keys()),
+                   default="human_eval",
+                   help="system set: human_eval = the 30-post x 4-system paper "
+                        "run (default); rebuttal_all = J4's 18-system set over "
+                        "all gold posts")
+    p.add_argument("--posts", choices=["human_eval", "all"], default="human_eval",
+                   help="post set: the 30 human-eval posts (default) or all 199 "
+                        "gold posts (dev.json; J4)")
     p.add_argument("--limit", type=int, default=0,
                    help="run only the first N prompts")
     p.add_argument("--mock", action="store_true",
@@ -388,57 +473,93 @@ def main():
         args.out_dir = os.path.join(
             "outputs", "llm_judge_gptoss120b_" + time.strftime("%Y%m%d-%H%M%S"))
     full_out = os.path.join(REPO_ROOT, args.out_dir)
+
+    raw_path = os.path.join(full_out, "raw_outputs.jsonl")
+    done = set()
     if os.path.exists(full_out) and os.listdir(full_out):
-        raise SystemExit(f"output dir not empty: {full_out}")
+        # J4 checkpointing: an interrupted run resumes from raw_outputs.jsonl.
+        if os.path.isfile(raw_path):
+            with open(raw_path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                        done.add((rec["system"], str(rec["post_id"])))
+                    except json.JSONDecodeError:
+                        continue  # torn last line from a crash; regenerated below
+            print(f"[judge-120b] RESUME: {len(done)} items already done")
+        else:
+            raise SystemExit(f"output dir not empty (and no raw_outputs.jsonl "
+                             f"to resume from): {full_out}")
     os.makedirs(full_out, exist_ok=True)
 
     print(f"[judge-120b] repo root: {REPO_ROOT}")
     posts = load_post_data(os.path.join(REPO_ROOT, POST_DATA))
     print(f"[judge-120b] loaded {len(posts)} posts (text + gold + evidence)")
-    work = build_work(posts, args.limit)
+    post_ids, expected = resolve_post_set(args.posts)
+    print(f"[judge-120b] post set: {args.posts} ({len(post_ids)} posts)")
+    work = build_work(posts, SYSTEM_SETS[args.systems], post_ids, expected,
+                      args.limit)
     print(f"[judge-120b] built {len(work)} prompts "
-          f"(limit={args.limit or 'all'})")
+          f"(systems={args.systems}, posts={args.posts}, "
+          f"limit={args.limit or 'all'})")
 
-    if args.limit:
+    if args.limit and not done:
         render_first_prompt(args, work)
 
     t0 = time.time()
     if args.mock:
-        outputs = generate_mock(work)
-    else:
-        outputs = generate_vllm(work, args)
-    print(f"[judge-120b] generation finished ({time.time() - t0:.0f}s)")
+        _mock_state = {"i": 0}
 
-    # Write raw outputs IMMEDIATELY, before any parsing.
-    raw_path = os.path.join(full_out, "raw_outputs.jsonl")
+        def backend(chunk):
+            outs = generate_mock_chunk(chunk, base_index=_mock_state["i"])
+            _mock_state["i"] += len(chunk)
+            return outs
+    else:
+        backend = make_vllm_backend(args)
+
+    # group by system so raw output can be flushed after each system (J4
+    # checkpointing: a crash keeps everything already generated)
     empties = []
-    with open(raw_path, "w", encoding="utf-8") as f:
-        for w, o in zip(work, outputs):
-            final = extract_final(o["text"])
-            truncated = (o["finish_reason"] == "length") or not final.strip()
-            if truncated:
-                empties.append(f"{w['system']}/{w['post_id']}")
-            f.write(json.dumps({
-                "system": w["system"], "post_id": w["post_id"],
-                "finish_reason": o["finish_reason"], "truncated": truncated,
-                "raw_output": o["text"], "final": final,
-            }, ensure_ascii=False) + "\n")
-    print(f"[judge-120b] wrote {raw_path}")
+    by_system = {}
+    for w in work:
+        by_system.setdefault(w["system"], []).append(w)
+    with open(raw_path, "a", encoding="utf-8") as raw_file:
+        for si, (system, chunk) in enumerate(by_system.items()):
+            todo = [w for w in chunk if (w["system"], w["post_id"]) not in done]
+            print(f"[judge-120b] system {si + 1}/{len(by_system)}: {system} — "
+                  f"{len(todo)} to generate ({len(chunk) - len(todo)} already done)")
+            if not todo:
+                continue
+            outputs = backend(todo)
+            for w, o in zip(todo, outputs):
+                final = extract_final(o["text"])
+                truncated = (o["finish_reason"] == "length") or not final.strip()
+                if truncated:
+                    empties.append(f"{w['system']}/{w['post_id']}")
+                raw_file.write(json.dumps({
+                    "system": w["system"], "post_id": w["post_id"],
+                    "finish_reason": o["finish_reason"], "truncated": truncated,
+                    "raw_output": o["text"], "final": final,
+                }, ensure_ascii=False) + "\n")
+            raw_file.flush()
+    print(f"[judge-120b] generation finished ({time.time() - t0:.0f}s)")
     if empties:
         print(f"[judge-120b] WARNING {len(empties)} empty/truncated outputs: "
               f"{empties}")
 
-    # Parse with the existing 20b parser.
+    # Parse ALL raw records (resumed ones included) with the 20b parser.
+    import pandas as pd
     rows, parse_fail_rows = [], 0
-    for w, o in zip(work, outputs):
-        scores = parse_judgment(extract_final(o["text"]))
+    with open(raw_path, encoding="utf-8") as f:
+        records = [json.loads(line) for line in f if line.strip()]
+    for rec in records:
+        scores = parse_judgment(rec.get("final", ""))
         if scores is None:
             scores = {c: float("nan") for c in JUDGE_COLS}
             parse_fail_rows += 1
-        rows.append({"system": w["system"], "post_id": w["post_id"], **scores})
+        rows.append({"system": rec["system"], "post_id": rec["post_id"], **scores})
 
     # Parse-failure report per system and per question.
-    import pandas as pd
     df = pd.DataFrame(rows, columns=["system", "post_id"] + JUDGE_COLS)
     per_q = df.groupby("system")[JUDGE_COLS].apply(
         lambda g: g.isna().sum())
@@ -477,8 +598,14 @@ def main():
                           "marker; handles raw harmony markers and pre-stripped output",
         },
         "max_tokens": args.max_tokens,
-        "seed": 0,
+        "seed": args.seed,
+        "systems_preset": args.systems,
+        "systems": [s for s, _ in SYSTEM_SETS[args.systems]],
+        "posts_mode": args.posts,
+        "n_posts_per_system": expected,
         "n_prompts": len(work),
+        "n_raw_records": len(records),
+        "resumed_from_existing": len(done),
         "limit": args.limit or None,
         "empty_or_truncated": {"count": len(empties), "ids": empties},
         "parse_failures": {

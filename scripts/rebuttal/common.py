@@ -178,6 +178,59 @@ def out_dir(task_id):
     return d
 
 
+# ── Paired Wilcoxon + Holm (reuses eval/wilcoxon_fidelity_test.py's r) ──────
+
+def wilcoxon_pair(x, y):
+    """Paired Wilcoxon signed-rank with matched-pairs rank-biserial r =
+    (W+ - W-) / (W+ + W-) (same as eval/wilcoxon_fidelity_test.py).
+    Returns dict with n_total, n_eff, wins, ties, W, p, r, mean/median diff."""
+    import numpy as np
+    from scipy.stats import rankdata, wilcoxon
+
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    mask = ~(np.isnan(x) | np.isnan(y))
+    x, y = x[mask], y[mask]
+    diff = x - y
+    n_total = len(diff)
+    wins_a = int((diff > 0).sum())
+    wins_b = int((diff < 0).sum())
+    ties = int((diff == 0).sum())
+    n_eff = n_total - ties
+    out = {"n_total": n_total, "n_eff": n_eff, "wins_a": wins_a,
+           "wins_b": wins_b, "ties": ties,
+           "mean_diff": float(np.mean(diff)) if n_total else float("nan"),
+           "median_diff": float(np.median(diff)) if n_total else float("nan"),
+           "W": float("nan"), "p_value": float("nan"), "r": float("nan")}
+    if n_eff == 0:
+        out["note"] = "all pairs identical"
+        return out
+    stat, p = wilcoxon(x, y)
+    nonzero = diff[diff != 0]
+    ranks = rankdata(np.abs(nonzero))
+    w_plus = float(np.sum(ranks[nonzero > 0]))
+    w_minus = float(np.sum(ranks[nonzero < 0]))
+    total = w_plus + w_minus
+    out.update({"W": float(stat), "p_value": float(p),
+                "r": (w_plus - w_minus) / total if total > 0 else 0.0})
+    return out
+
+
+def holm(pvals):
+    """Holm-Bonferroni: returns adjusted p-values in the original order."""
+    import numpy as np
+
+    p = np.asarray(pvals, float)
+    order = np.argsort(p, kind="stable")
+    m = len(p)
+    adj = np.empty(m)
+    running = 0.0
+    for k, i in enumerate(order):
+        running = max(running, (m - k) * p[i])
+        adj[i] = min(1.0, running)
+    return adj
+
+
 # ── Gwet's AC1 and Krippendorff's alpha (nominal; missing data allowed) ──────
 
 def gwet_ac1(ratings):

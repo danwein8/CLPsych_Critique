@@ -87,6 +87,15 @@ def main():
                         help="post_data.csv with timeline_id, post_index, post_id.")
     parser.add_argument("--output_dir", default="clpsych2025/evaluation/submissions_dev",
                         help="Where to write the baseline submission JSONs.")
+    parser.add_argument("--extra_constant", action="append", default=None,
+                        help="'name=text': additionally write <name>.json with the given "
+                             "string as every post's summary (repeatable; used for the "
+                             "rebuttal off-topic constants Constant-U1..U3). Default "
+                             "behaviour (the three built-in baselines) is unchanged.")
+    parser.add_argument("--skip_default_baselines", action="store_true",
+                        help="Write only the --extra_constant files, not the three "
+                             "built-in baselines (use when the output dir already holds "
+                             "SHA-verified baseline copies that must not be touched).")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -104,12 +113,24 @@ def main():
     }
 
     for name, summary_fn in baselines.items():
+        if args.skip_default_baselines:
+            break
         submission = build_submission(task_b_entries, post_map, summary_fn)
         out_path = os.path.join(args.output_dir, f"{name}.json")
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(submission, f)
         n_posts = sum(len(t["post_level"]) for t in submission.values())
         print(f"Wrote {out_path}  ({len(submission)} timelines, {n_posts} posts)")
+
+    if args.extra_constant:
+        for spec in args.extra_constant:
+            name, _, text = spec.partition("=")
+            submission = build_submission(task_b_entries, post_map, lambda e, t=text: t)
+            out_path = os.path.join(args.output_dir, f"{name.strip()}.json")
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(submission, f)
+            n_posts = sum(len(t["post_level"]) for t in submission.values())
+            print(f"Wrote {out_path}  ({len(submission)} timelines, {n_posts} posts)")
 
     print("\nDone. Re-run the official scorer to evaluate these alongside the "
           "real submissions.")
