@@ -364,6 +364,34 @@ add("Rendered in the A2 section (f7/f7_ordering_tests.csv; both Ours "
     "variants, 199 posts and the 30 human-eval posts, Holm over the 3 "
     "pairs).\n")
 
+add("## R1-1 - matched-input analysis (from J4 outputs, no new runs)\n")
+add("What was measured: judge-metric correlations restricted to the systems "
+    "that receive the gold Task A annotations (spans + ABCD keys + "
+    "polarity): ST-top2 (70B), ST-top2 (8B), ST-top3, ST-top4, ST-top5, "
+    "Ours Gold/St, Ours Gold/Rd, Ours Gold (ZS) - n=8. Ours Rand/St is "
+    "excluded (random ABCD keys). Set definition and per-system input specs: "
+    "r11/r11_set_definition.csv (ST-top1 (BLUE) and ST-Baseline are original "
+    "team submissions; their input usage is not documented in this repo; "
+    "ST-top6 is post-only).\n")
+add(md(read(f"{R}/r11/r11_matched_input_correlations.csv"),
+       cols=["question", "metric", "n_systems", "spearman_rho", "p_value"]))
+add("")
+add("Post-only / undocumented-input systems (n=3, no correlation reported; "
+    "r11/r11_post_only_systems.csv):\n")
+add(md(read(f"{R}/r11/r11_post_only_systems.csv"),
+       cols=["system", "judge_q1_mean", "cs", "fid_f1"]))
+add("")
+add("Off-topic constants under the 2026 average-rank method "
+    "(r11/r11_offtopic_rank_counts.csv; 17-system runs = 13 real systems + "
+    "built-in gold/constant/empty + the constant itself; lower mean_rank = "
+    "better):\n")
+add(md(read(f"{R}/r11/r11_offtopic_rank_counts.csv"),
+       cols=["constant", "mean_rank", "rank_cs", "n_real_systems_ranked_above",
+             "systems_ranked_above"]))
+add("\nU1/U2 rank above 4 of the 13 real systems (Aquarius, Ours Gold (ZS), "
+    "Ours Gold/Hy-a0.50, Ours Gold/Rd), U3 above 3; all three hold rank_cs "
+    "= 1 (they top the CS-only ranking).\n")
+
 add("## F8 - table regeneration\n")
 add("What was measured: Table 3/11 rows regenerated as LaTeX fragments with "
     "corrected labels (ST-top2 8B vs 70B as separate rows, the stale Gold/Rd "
@@ -412,12 +440,15 @@ add("No change: the task31 CSV's ours rows are the old-prompt eval_systems "
 add("## Index by reviewer point\n")
 POINTS = {
     "R1-1": [("F1", "f1/f1_instance_corr.csv"),
-             ("J4", "j4/j4_system_rank_corr.csv, j4/j4_instance_corr.csv")],
+             ("J4", "j4/j4_system_rank_corr.csv, j4/j4_instance_corr.csv"),
+             ("R1-1", "r11/r11_matched_input_correlations.csv, "
+                      "r11/r11_post_only_systems.csv, r11/r11_set_definition.csv")],
     "R1-2": [("J1", "j1/j1_failures_by_system.csv, j1/j1_agreement_per_question.csv")],
     "R1-3": [("J2", "j2/j2_agreement.csv, j2/j2_bootstrap.csv"),
              ("F4", "f4/f4_constants_combined.csv")],
     "R1-4": [],
-    "R2-W1": [], "R2-W2": [], "R2-W3": [], "R2-W4": [], "R2-W5": [],
+    "R2-W1": [("R1-1", "r11/r11_offtopic_rank_counts.csv")],
+    "R2-W2": [], "R2-W3": [], "R2-W4": [], "R2-W5": [],
     "R2-W6": [("F2", "f2/f2_zero_shot.csv, f2/f2_one_shot_pooled.csv")],
     "R2-W7": [("F2", "f2/f2_one_shot_by_mode.csv, f2/f2_one_shot_pooled.csv")],
     "R2-W8": [],
@@ -451,6 +482,9 @@ for point, tasks in POINTS.items():
     else:
         entries = "; ".join(f"{t} ({c})" for t, c in tasks)
         add(f"- **{point}**: {entries}.")
+add("- **W1** addition (2026-11-24): the off-topic constants' 2026 "
+    "average-rank counts are in the R1-1 section "
+    "(r11/r11_offtopic_rank_counts.csv).")
 add("")
 add("Pointers only; the numbers are in the sections and CSVs above.\n")
 
