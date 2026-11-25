@@ -65,12 +65,24 @@ DUMP = {"ST-Baseline": "BASELINE", "ST-top1 (BLUE)": "BLUE", "ST-top2 (70B)": "e
         "Constant-U3": "constant-u3"}
 
 
-def mean_tokens(path):
-    import re
+def mean_tokens(path, annotated):
+    """Mean whitespace tokens over the 199 annotated posts ONLY.
+
+    The pre-2026-11-25 version averaged over every post in the file (343 for
+    16 of the 18 submissions, whose unannotated posts carry empty summaries),
+    diluting those rows by exactly 199/343 = 0.580175 (audit a3). Passing the
+    annotated post-id set restricts every row to the 199-post scope; the
+    truncated condition files keep the same filter (their unannotated posts
+    were never truncated)."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    toks = [len((e.get("summary", "") or "").split())
-            for tl in data.values() for e in tl.get("post_level", {}).values()]
+    toks = []
+    for _tl, d in data.items():
+        for pid, e in (d.get("post_level", {}) or {}).items():
+            if str(pid) not in annotated:
+                continue
+            toks.append(len((((e or {}).get("summary", "")) or "").split()))
+    assert len(toks) == 199, f"{path}: {len(toks)} annotated posts"
     return sum(toks) / len(toks)
 
 
@@ -92,6 +104,10 @@ def dump_f1(label, tau=0.5):
 
 
 # ── truncation table ────────────────────────────────────────────────────────
+# annotated post ids (the 199 with gold summaries; ids only)
+ANNOTATED = set(load_official(SOURCES["ST-top1 (BLUE)"][0], "BLUE", "BLUE").index.astype(str))
+assert len(ANNOTATED) == 199
+
 tr_cs = pd.read_csv(TRUNC_CS)
 tr_cs = tr_cs[tr_cs["task"].astype(str) == "B"]
 tr_fid = pd.read_csv(FID_F6)
@@ -157,7 +173,7 @@ trunc = pd.DataFrame(rows)
 # rankings + Spearman(length, metric)
 import glob  # noqa: E402
 
-trunc["tokens_before"] = [mean_tokens(p) for p in
+trunc["tokens_before"] = [mean_tokens(p, ANNOTATED) for p in
                           ["eval_systems/BASELINE.json", "eval_systems/BLUE.json",
                            "eval_systems/eaionflux.json", "outputs/eaion_flux/aeion-flux_task-b-k5.json",
                            "eval_systems/aquarius.json", "eval_systems/bulusi.json",
@@ -169,7 +185,7 @@ trunc["tokens_before"] = [mean_tokens(p) for p in
                            "eval_systems/constant-timeline.json", "eval_systems/constant-u1.json",
                            "eval_systems/constant-u2.json", "eval_systems/constant-u3.json"]]
 trunc["tokens_after"] = [mean_tokens(
-    os.path.join(OUT, "truncated", f + ".json")) for f in
+    os.path.join(OUT, "truncated", f + ".json"), ANNOTATED) for f in
     [NAME_TO_TRUNC[s].replace("trunc-", "") for s in SYSTEMS]]
 
 tau_f1, p_f1 = kendalltau(trunc["fid_f1_before"], trunc["fid_f1_after"])

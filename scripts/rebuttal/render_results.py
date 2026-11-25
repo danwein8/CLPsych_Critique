@@ -4,9 +4,12 @@ Generates RESULTS_REBUTTAL.md from the generated CSVs only. Numbers, n and p
 everywhere; no adjectives about results; no recommendations. One section per
 task ID (Phase 0, J, H, A, E, F), a "Changes to paper numbers" section
 listing every regenerated cell that differs from the paper's stored values
-(Table 3/11/14 from paper_tables_current.txt via f8; Table 13 and the Fig
-3/4/5 inputs via e1), and an "Index by reviewer point" section with task IDs,
-CSV pointers and key numbers.
+(Table 3/11/14 from paper_tables_current.txt via f8; Table 13 q3c via
+phase0), an "Audit pass (B1-B9)" section with the 2026-11-25 audit results
+(E1 withdrawn; CT sign in the figures; Table 12/4/5; the regenerated Fig
+3/6 heatmap inputs; hedge + F6 lengths; Table 17 canonical; the Appendix-A
+formulas; the Table 1 scan), and an "Index by reviewer point" section with
+task IDs, CSV pointers and key numbers.
 
 Run: python scripts/rebuttal/render_results.py
 Output: RESULTS_REBUTTAL.md (repo root)
@@ -62,12 +65,11 @@ add("q3c (unsupported elements) is lower-is-better: in EVERY correlation "
     "positive throughout). Verified per table: f1_instance_corr.csv carries "
     "an orientation column; j4_instance_corr.csv/j4_system_rank_corr.csv "
     "negate explicitly (question labelled q3c_negated in the system-level "
-    "table); the E1 corrected Table 13 inherits the paper's stored q3c "
-    "columns, which are themselves negated (phase0_instance_scores_"
-    "provenance.csv: stored column = negated 3-rater consensus, max diff "
-    "0.5). Agreement tables (J1/J2/J3) negate both sides, which leaves "
-    "ICC/Spearman unchanged. Means tables (j4_system_means.csv, H1) report "
-    "q3c as raw counts.\n")
+    "table); the paper's stored Table 13 q3c columns are themselves negated "
+    "(phase0_instance_scores_provenance.csv: stored column = negated 3-rater "
+    "consensus, max diff 0.5). Agreement tables (J1/J2/J3) negate both "
+    "sides, which leaves ICC/Spearman unchanged. Means tables "
+    "(j4_system_means.csv, H1) report q3c as raw counts.\n")
 
 # ── Phase 0 ───────────────────────────────────────────────────────────────────
 add("## Phase 0 - file mapping\n")
@@ -136,9 +138,11 @@ add("## J4 - judge on all 18 systems x 199 posts (seed 0)\n")
 add("What was measured: mean judge rating per system per question (95% "
     "bootstrap CI, 1000 resamples, seed 0); system-level Spearman of judge "
     "means vs CS/CT/EA and fidelity P/R/F1 over (a) the 12 real systems, (b) "
-    "the 7 non-oracle ST systems, (c) all 18; rankings by judge q1 vs CS vs "
-    "fidelity F1 (Kendall tau); instance-level Table 13 equivalent pooled over "
-    "real systems and within each system; sanity rows.\n")
+    "the 7 shared-task systems (st_7 = ST-Baseline, ST-top1..top6; NOT "
+    "oracle-free - ST-top2..top5 receive the gold Task A output, spans + ABCD "
+    "keys + polarity), (c) all 18; rankings by judge q1 vs CS vs fidelity F1 "
+    "(Kendall tau); instance-level Table 13 equivalent pooled over real "
+    "systems and within each system; sanity rows.\n")
 add("6 items had truncated generations (finish_reason length) and are treated "
     "as missing (j4/j4_missing_items.csv); not rerun.\n")
 add(md(read(f"{R}/j4/j4_system_rankings_tau.csv")))
@@ -207,8 +211,11 @@ add("")
 add("File audit (a2/a2_ours_file_audit.csv): human raters, the 20b judge and "
     "all three 120b seed runs, J1/J2/H1, F1 and F7 all used the OLD-prompt "
     "judged file; J4's Ours rows use the NEW-prompt files (deliberate, "
-    "matching the paper's Table 3/11 ours rows). The paper's own Table 13/"
-    "Fig 3-5 CS columns for Ours match the NEW-prompt cluster run (see E1).\n")
+    "matching the paper's Table 3/11 ours rows). The paper's own Table 13 / "
+    "Fig 3-5 Ours metric columns are the OLD-prompt May 18 run (CS/EA raw, "
+    "CT negated by the pipeline's orientation) - audit A1, 2026-11-25: no "
+    "NEW-prompt pairing existed, and the E1 'pairing fix' is withdrawn "
+    "(see the Audit pass section).\n")
 
 add("## A3-A5 - J1/F1/F2 extensions\n")
 add("A3 is rendered in the J1 section (full 7-question table, both judges). "
@@ -231,38 +238,20 @@ add(md(read(f"{R}/f2/f2_one_shot_pooled.csv"),
 add("\nConditions without a new-prompt generation (8): f2/f2_missing_conditions.csv.\n")
 
 # ── E corrections ─────────────────────────────────────────────────────────────
-add("## E1 - Table 13 pairing fix\n")
-add("What was measured: Table 13 (and the Fig 3/4/5 instance inputs) "
-    "recomputed with metrics from the OLD-prompt Ours file the raters "
-    "actually rated; the paper paired ratings of the old-prompt file with "
-    "metrics of the new-prompt file (provenance: "
-    "phase0/phase0_instance_scores_provenance.csv, max per-post CS diff "
-    "0.000417 vs 0.238005).\n")
-add("Corrected vs paper rho per cell (e1/e1_table13_corrected_human.csv; "
-    "fidelity rows added, not in the paper's table; q3c is in the same "
-    "negated lower-is-better orientation as the paper's stored columns, and "
-    "the added fidelity rows cover the Ours items only, n=30):\n")
-t13 = read(f"{R}/e1/e1_table13_corrected_human.csv")
-add(md(t13[t13["in_paper_table13"]],
-       cols=["rater_col", "metric", "n", "rho_paper", "rho_corrected", "delta"]))
-add("")
-add(f"Cells changed: {int((t13[t13['in_paper_table13']]['delta'].abs() > 1e-6).sum())} "
-    "of 42; largest changes are the CT (contradiction) columns "
-    "(max delta +0.431). Corrected figure-input CSVs (generators NOT "
-    "modified; point figure_generators/figure_generator.py fig3/fig4/fig5 and "
-    "make_paper_heatmaps.py at these files to render corrected figures):\n"
-    "- e1/instance_correlations_human_corrected.csv (fig4 + instance heatmap)\n"
-    "- e1/instance_correlations_judge20b_corrected.csv (fig5)\n"
-    "- e1/system_scores_corrected.csv (fig3)\n"
-    "- e1/spearman_rho_matrix_corrected.csv (system-level 13x13 heatmap)\n"
-    "- e1/instance_scores_corrected_{human,judge20b}.csv (per-item inputs)\n"
-    "Fig 6 / Table 5 ours rows used the old-prompt eval_systems files "
-    "(pairing correct, no change; e1/e1_fig6_table5_check.csv).\n")
+# E1 ("Table 13 pairing fix") is WITHDRAWN (audit A1, 2026-11-25): the paper's
+# stored Table 13 / fig-input Ours metric columns were the OLD-prompt May 18
+# run all along (CT negated by rank_correlation's orientation); E1's "32 of 42
+# cells change, max delta +0.43" was a sign artifact of swapping raw +CT for
+# the stored -CT. No Table 13 cell changes from the pairing; the 6 q3c
+# 3-rater-consensus cells (phase0) remain the only correction. The
+# e1_table13_pairing_fix.py script is retired (deleted); the e1/*_corrected
+# CSVs are superseded - do NOT point figure generators at them (CT sign flip).
 
-add("## E2 - non-oracle system-level correlations (explicit)\n")
-add("What was measured: B2(b) - the 7 non-oracle systems - all cells, plus "
-    "the 12-real-system q3b/q3c vs fidelity P/R cells (e2/"
-    "e2_explicit_report.csv).\n")
+add("## E2 - shared-task (st_7) system-level correlations (explicit)\n")
+add("What was measured: B2(b) - the 7 shared-task systems (st_7 = "
+    "ST-Baseline, ST-top1..top6; ST-top2..top5 receive the gold Task A "
+    "output, so the set is not oracle-free) - all cells, plus the "
+    "12-real-system q3b/q3c vs fidelity P/R cells (e2/e2_explicit_report.csv).\n")
 add(md(read(f"{R}/e2/e2_explicit_report.csv"),
        cols=["set", "question", "metric", "n_systems", "spearman_rho", "p_value"]))
 add("")
@@ -369,28 +358,54 @@ add("What was measured: judge-metric correlations restricted to the systems "
     "that receive the gold Task A annotations (spans + ABCD keys + "
     "polarity): ST-top2 (70B), ST-top2 (8B), ST-top3, ST-top4, ST-top5, "
     "Ours Gold/St, Ours Gold/Rd, Ours Gold (ZS) - n=8. Ours Rand/St is "
-    "excluded (random ABCD keys). Set definition and per-system input specs: "
-    "r11/r11_set_definition.csv (ST-top1 (BLUE) and ST-Baseline are original "
-    "team submissions; their input usage is not documented in this repo; "
-    "ST-top6 is post-only).\n")
-add(md(read(f"{R}/r11/r11_matched_input_correlations.csv"),
-       cols=["question", "metric", "n_systems", "spearman_rho", "p_value"]))
+    "excluded (random ABCD keys). The 7 shared-task systems (st_7) are NOT "
+    "oracle-free: ST-top2..top5 receive the gold Task A output; ST-Baseline, "
+    "ST-top1 (BLUE) and ST-top6 are post-only (ST-Baseline and ST-top1 are "
+    "local regenerations from pipelines/running_task_b_baselines.py whose "
+    "prompts take the post text only - A5 audit 2026-11-25).\n")
+add("Per-system inputs (r11/r11_set_definition.csv; input_class = post only "
+    "/ gold Task A / random keys):\n")
+add(md(read(f"{R}/r11/r11_set_definition.csv"),
+        cols=["system", "input_class", "group", "task_a_input"]))
 add("")
-add("Post-only / undocumented-input systems (n=3, no correlation reported; "
+add(md(read(f"{R}/r11/r11_matched_input_correlations.csv"),
+        cols=["question", "metric", "n_systems", "spearman_rho", "p_value"]))
+add("")
+add("Post-only systems (n=3, no correlation reported; "
     "r11/r11_post_only_systems.csv):\n")
 add(md(read(f"{R}/r11/r11_post_only_systems.csv"),
-       cols=["system", "judge_q1_mean", "cs", "fid_f1"]))
+        cols=["system", "judge_q1_mean", "cs", "fid_f1"]))
 add("")
-add("Off-topic constants under the 2026 average-rank method "
-    "(r11/r11_offtopic_rank_counts.csv; 17-system runs = 13 real systems + "
-    "built-in gold/constant/empty + the constant itself; lower mean_rank = "
-    "better):\n")
-add(md(read(f"{R}/r11/r11_offtopic_rank_counts.csv"),
-       cols=["constant", "mean_rank", "rank_cs", "n_real_systems_ranked_above",
-             "systems_ranked_above"]))
-add("\nU1/U2 rank above 4 of the 13 real systems (Aquarius, Ours Gold (ZS), "
-    "Ours Gold/Hy-a0.50, Ours Gold/Rd), U3 above 3; all three hold rank_cs "
-    "= 1 (they top the CS-only ranking).\n")
+add("Off-topic constants under the 2026 average-rank method, on exactly the "
+    "paper's Table 17 set (r11/r11_offtopic_rank_counts_table17set.csv): "
+    "reproduction check first — the Table 17 rank columns (source CSV "
+    "outputs/task31_eval/task31_by_system_20261025-204714.csv, ours rows = "
+    "old-prompt files) reproduce exactly from the unrounded metric columns "
+    "(per-metric ranks CS desc / CT asc / ROUGE-L desc / BERTScore desc, "
+    "ties averaged; mean of ranks; final position, ties averaged). Each "
+    "constant then inserted alone into that 16-system set (17 entries; "
+    "lower mean_rank = better):\n")
+add(md(read(f"{R}/r11/r11_offtopic_rank_counts_table17set.csv"),
+        cols=["constant", "rank_cs", "rank_ct", "rank_rouge", "rank_bert",
+              "mean_rank", "final_rank", "n_real_systems_above",
+              "real_systems_above", "systems_tied_at_same_position",
+              "n_real_systems_below", "real_systems_below"]))
+add("\nU1/U2 land at final position 7.5 (tied with ST-top6 (uOttawa)), "
+    "above 5 of the 13 real systems (ST-top2 (70B), ST-top4 (BULUSI), "
+    "ST-top5 (ISM), ST-Baseline, ST-top1 (BLUE)) and above Constant-B; U3 "
+    "at 9.0 (tied with ST-top3 (Aquarius) and Constant-B), above 6 real "
+    "systems; Constant-C at 6.5 (tied with ST-top1 (BLUE)), above 4 real "
+    "systems and above 8 with the tie counted. All four inserted constants "
+    "hold rank_cs = 1 (they top the CS-only ranking). U1-U3 metric values "
+    "come from the F4 task31 runs (local environment, shared-system values "
+    "within 8e-6 of the cluster run), Constant-C from the 201710 cluster "
+    "run whose constant anchor was the 21-word timeline string (same "
+    "cluster environment as Table 17).\n")
+add("r11_offtopic_rank_counts.csv is SUPERSEDED by the CSV above: it read "
+    "the F4 task31 runs, whose ours rows were the NEW-prompt files under "
+    "*_newprompt stems the unsuffixed REAL list did not match, so it "
+    "counted only 10 of the 13 real systems and used a different ours "
+    "epoch than Table 17.\n")
 
 add("## F8 - table regeneration\n")
 add("What was measured: Table 3/11 rows regenerated as LaTeX fragments with "
@@ -399,6 +414,185 @@ add("What was measured: Table 3/11 rows regenerated as LaTeX fragments with "
     "20b/120b columns; cell-by-cell diff vs paper_tables_current.txt.\n")
 add("CSVs: f8/f8_mismatch_report.csv (158 cells, 16 mismatches, all "
     "annotated), fragments under f8/f8_tables/.\n")
+
+# ── Audit pass + follow-up fixes (B1-B9, 2026-11-25) ──────────────────────────
+RB = f"{R}/b"
+RA = f"{R}/audit"
+
+add("## Audit pass (2026-11-25) + follow-up fixes (B1-B9)\n")
+add("Scope: the pre-posting audit (AUDIT_REPORT.md; CSVs under "
+    "outputs/rebuttal/audit/) and the user-approved follow-up actions "
+    "(scripts/rebuttal/b_post_audit.py; CSVs under outputs/rebuttal/b/). "
+    "WITHDRAWN: the E1 'Table 13 pairing fix' - the paper's stored Table 13 "
+    "and fig-input Ours columns were the OLD-prompt May 18 run all along "
+    "(CT negated by rank_correlation's orientation), E1's up-to-0.43 CT "
+    "deltas were a sign artifact of swapping raw +CT for the stored -CT, and "
+    "no Table 13 cell changes from the pairing. The e1/*_corrected CSVs are "
+    "superseded (CT sign flip - never point generators at them) and "
+    "e1_table13_pairing_fix.py is retired (deleted). The 3-rater q3c "
+    "consensus fix (phase0, 6 cells) remains the only Table 13 correction.\n")
+
+add("### B2 - CT sign in the plotted figures\n")
+add("What was measured: whether CT is plotted raw (higher = more "
+    "contradiction) or negated in the paper's instance heatmaps (Fig 2, "
+    "human + judge panels) and the system-level heatmap (Fig 6, n=4 "
+    "systems), from the generator inputs (instance_scores.csv / "
+    "system_scores.csv: CT columns are NEGATED - audit "
+    "a1_stored_column_provenance.csv; rank_correlation.py orients "
+    "lower-is-better metrics negated).\n")
+add(md(read(f"{RB}/b2_ct_sign.csv"),
+       cols=["figure", "cell", "plotted_convention", "rho_plotted",
+             "rho_if_raw_CT", "p_value", "n"]))
+add("\nThe captions' claim that Q2 correlates positively with CT 'the "
+    "opposite of what agreement would produce' is FALSE under the plotted "
+    "convention: with negated CT a positive cell means Q2 (no-contradiction) "
+    "is rated higher when RAW contradiction is LOWER - exactly what "
+    "agreement produces. Under the raw convention the same cells are "
+    "negative (-0.24/-0.39 instance; -0.8 system-level), again the "
+    "agreement direction. The metric and the raters agree on Q2's direction; "
+    "the caption misread the negated axis.\n")
+
+add("### B3 - Table 12 / Table 4 / Table 5 from the current rater files\n")
+add("What was measured: pooled (Table 12) and per-system (Table 4) ICC(A,k), "
+    "ICC(A,1), N and p per question from the current 12 rHuman_Evals_main "
+    "files (complete-case, 3 raters), diffed against the printed Table 12; "
+    "the paper's E.1 per-system cells; the rater files' change history; the "
+    "two anomalous q3a cells; the Table 5 human means.\n")
+add(md(read(f"{RB}/b3_table12_pooled.csv"),
+       cols=["question", "N", "ICC_Ak", "ICC_A1", "p", "printed_N",
+             "printed_ICC_Ak", "printed_ICC_A1", "printed_p", "status"]))
+add("\n5 of 7 printed Table 12 rows hold; q3b and q3d change because the "
+    "printed table came from the stored ICC CSV, which was generated "
+    "(Sept 23, 16:23) before the last rater-file edit (N_Baseline.xlsx, "
+    "22:38 - its q3b/q3d columns were added/fixed then; audit a8). Full "
+    "per-system table: b/b3_table4_persystem.csv.\n")
+add(md(read(f"{RB}/b3_table4_e1_cells.csv")))
+add("\nRater-file history (b/b3_rater_file_history.csv): the 12 files are "
+    "untracked and gitignored, so there is NO git history for them; the "
+    "timeline is reconstructed from the older rHuman_evals copies (July 23 "
+    "q1-q3 only), the Sept 23 main set (q3a-q3d columns added for "
+    "alex/sophie), the stored-CSV timestamp 16:23 and the 22:38 "
+    "N_Baseline.xlsx edit; the Ours q3d delta (stored -0.0000 -> current "
+    "-0.0531, n=30) is the one change that cannot be attributed to a "
+    "post-16:23 mtime - that file state is unrecoverable.\n")
+add(md(read(f"{RB}/b3_q3a_anomalies.csv"),
+       cols=["file", "row_index", "value", "mean_of_rater_own_30_values",
+             "equals_column_mean"]))
+add("\nThe two anomalous q3a cells (1.2333 / 1.6333) are leftover "
+    "spreadsheet AVERAGE rows below the 30 data rows in sophie's Baseline "
+    "and Ours CSVs - each equals exactly the mean of her own 30 integer "
+    "ratings (37/30 and 49/30). They have no post_id join partner and enter "
+    "no analysis (pooled q3a N=91 = 2+29+30+30 confirms exclusion).\n")
+add("Table 5 human means (b/b3_table5_human_means.csv): 27 of 28 cells "
+    "reproduce from the current files; the only change is Ours q3c "
+    "-0.35 -> -0.30, the known 2-rater-consensus cell (phase0). Every "
+    "human-rating analysis reads the same current 12 files "
+    "(b/b3_file_consistency.csv): Tables 4/5/12/13/14, H1, J1/J2, F1/E4 - "
+    "all via scripts/rebuttal/common.py or verified by recomputation.\n")
+
+add("### B4 - regenerated Fig 3 / 13x13 heatmap inputs + Fig 5 cells\n")
+add("What was measured: system_scores.csv (the 4-system table behind the "
+    "13x13 system-level heatmap and fig3) was a stale environment snapshot "
+    "for every system (audit a1: matched neither old nor new run; BLUE "
+    "stored CS 0.9122 vs cluster 0.9058). Regenerated in place from the "
+    "canonical per-post sources (199 posts; BLUE/Baseline = cluster "
+    "2026-10-25, EAIonFlux = the 8B June run the raters rated, Ours = "
+    "NEW-prompt Aug 25 per the user's 2026-11-25 instruction - note this "
+    "one row is NOT the file the raters rated; CT kept in the pipeline's "
+    "negated orientation; human columns carried over unchanged), together "
+    "with spearman_rho_matrix.csv.\n")
+add(md(read(f"{RB}/b4_system_scores_diff.csv"),
+       cols=["system", "metric", "stored", "regenerated", "delta", "source"]))
+add("")
+b4mat = read(f"{RB}/b4_rho_matrix_diff.csv")
+add(f"13x13 Spearman matrix: {len(b4mat)} of 169 cells change (all six "
+    "metric-metric and metric-human pairings shift because every system's "
+    "metric means move; per-cell old/new in b/b4_rho_matrix_diff.csv; "
+    "e.g. CS(Gold) vs Q1 was -0.8 stored -> 0.0 regenerated, CS(Evidence) "
+    "vs Q2 +0.8 -> +0.2). The paper should re-render Fig 3 and the 13x13 "
+    "heatmap from the regenerated files.\n")
+add("The 16-system metrics-only heatmap (paper Fig 5) recomputed from the "
+    "same canonical sources - the three cells quoted from the print all "
+    "hold (b/b4_fig5_cells.csv; the generator is data-driven from these "
+    "same CSVs, so the remaining printed cells equal the recomputed "
+    "values):\n")
+add(md(read(f"{RB}/b4_fig5_cells.csv")[read(f"{RB}/b4_fig5_cells.csv")["printed"] != ""],
+       cols=["cell", "n_systems", "rho", "p", "printed", "status"]))
+add("\nFig 6 / Table 5 ours rows: the task31 CSV's ours rows are the "
+    "old-prompt eval_systems files, so that pairing is correct (no change; "
+    "formerly e1/e1_fig6_table5_check.csv).\n")
+
+add("### B5 - hedge scope + F6 tokens + instance hedge-vs-CS\n")
+add("What was measured: hedge density recomputed over the 199 annotated "
+    "posts for all 18 systems (the stored Table 6 cells ran over 343 posts "
+    "for ST-Baseline/ST-top1, whose files have no empty summaries to "
+    "trigger the NaN-skip); the instance-level hedge-vs-CS Spearman under "
+    "the three set choices; F6's token columns (mean_tokens() in "
+    "f6_length_controls.py fixed to the 199-post scope and the table "
+    "regenerated - 18/18 rows now match audit a3_f6_tokens_fixed.csv, "
+    "b/b5_f6_tokens_check.csv).\n")
+add(md(read(f"{RB}/b5_hedge_table.csv")[read(f"{RB}/b5_hedge_table.csv")["status"] == "CHANGES"],
+       cols=["system", "hedge_199", "hedge_stored", "delta", "status"]))
+add("")
+add(md(read(f"{RB}/b5_hedge_instance_rho.csv")))
+add("\nBoth printed instance-level hedge-vs-CS rhos reproduce "
+    "(+0.16 = the 4-system x 199 set, recomputed 0.1604, n=796; +0.143 = "
+    "the specificity_all-era real set, recomputed 0.1455, n=1592, small "
+    "shift from NLI-environment differences in the per-post CS). Under the "
+    "current canonical 18-system run with 199-scope hedge: 0.1526 "
+    "(n=2587, p=5.9e-15).\n")
+
+add("### B6 - Table 17 canonical: hand ranks + insertion counts + LaTeX\n")
+add("What was measured: the printed Table 17 hand ranks against the script "
+    "ranks of the paper's own task31 CSV (audit a2a), and the "
+    "above/tied/below counts over the 13 REAL systems for each inserted "
+    "constant on the canonical NEW-prompt set (audit a2c, real-only ties).\n")
+b6hr = read(f"{RB}/b6_hand_rank_check.csv")
+add(f"Printed hand ranks: {int(b6hr['match'].sum())} of {len(b6hr)} match "
+    "the script ranks exactly (b/b6_hand_rank_check.csv) - the printed "
+    "ranks are correct for the paper's (old-prompt) CSV.\n")
+add(md(read(f"{RB}/b6_insertion_counts_real.csv"),
+       cols=["constant", "final_position", "n_real_above", "real_above",
+             "n_real_tied", "real_tied", "n_real_below"]))
+add("\nCanonical Table 17 (NEW-prompt rebuild, audit "
+    "a2b_table17_canonical.csv):\n")
+add(md(read(f"{RA}/a2b_table17_canonical.csv"),
+       cols=["display", "mean_cs", "mean_ct", "mean_rouge_l_recall",
+             "mean_bertscore_recall", "mean_rank", "final_rank"]))
+add("\nLaTeX fragment (audit a2d_table17_canonical.tex; 16 ranked rows + "
+    "dagger footnote rows for the inserted constants):\n")
+add("```latex")
+with open(os.path.join(REPO_ROOT, RA, "a2d_table17_canonical.tex"),
+          encoding="utf-8") as _f:
+    add(_f.read().rstrip())
+add("```\n")
+
+add("### B7 - the formulas the scorers actually compute\n")
+add("What was measured: the CS/CT/EA formula implemented by the 2025 "
+    "official scorer (clpsych2025/evaluation/nli_scorer.py:50-81) and by "
+    "the 2026 Task 3.1 port (eval/task31_eval.py:240-268), vs the printed "
+    "Appendix-A formulas.\n")
+add(md(read(f"{RB}/b7_formulas.csv"),
+       cols=["scorer", "metric", "actually_computes", "printed_formula",
+             "printed_correct_for_2025"]))
+add("\nIn short: the printed CS formula is correct for both scorers; the "
+    "printed CT formula (mean of per-sentence maxima) and the printed EA "
+    "formula (mean of per-hypothesis maxima) describe the 2026-style "
+    "aggregation, NOT the 2025 scorer's single max over all sentence pairs "
+    "that produced the Tables 3/11 numbers - both printed formulas are "
+    "wrong for the 2025 numbers (audit a4: ST-top1 CT 0.514 under the 2025 "
+    "max-of-pairs statistic vs 0.248 under the 2026 mean-of-row-max).\n")
+
+add("### B8 - Table 1 identity scan\n")
+add("What was measured: a scan of every results_dev_*.csv (both results "
+    "folders), every pipeline task_b_evaluation JSON "
+    "(QUEN4bit/LLAMA4bit/older_design) and the summary CSVs for the nine "
+    "printed Table 1 values (Structural/Semantic/Random x gold/pred/random "
+    "CS).\n")
+b8 = read(f"{RB}/b8_table1_scan.csv")
+add(md(b8[~b8["cell"].isin(["VERDICT"])],
+       cols=["cell", "printed", "stored_means_within_1e-3", "exact_4dp_match"]))
+add("\n" + str(b8[b8["cell"] == "VERDICT"]["stored_means_within_1e-3"].iloc[0]) + "\n")
 
 # ── Changes to paper numbers ──────────────────────────────────────────────────
 add("## Changes to paper numbers\n")
@@ -410,15 +604,6 @@ mm = read(f"{R}/f8/f8_mismatch_report.csv")
 mm = mm[mm["match"] == False]  # noqa: E712
 add(md(mm, cols=["table", "row", "metric", "paper", "recomputed", "note"]))
 add("")
-add("### Table 13 and Fig 3/4/5 inputs - Ours pairing fix (E1)\n")
-add(f"{int((t13[t13['in_paper_table13']]['delta'].abs() > 1e-6).sum())} of 42 "
-    "Table 13 cells change when the metrics are computed on the file the "
-    "raters rated; full table in the E1 section; per-cell old/new/delta in "
-    "e1/e1_table13_corrected_human.csv and "
-    "e1/e1_table13_corrected_judge20b.csv. Reason: the paper paired ratings "
-    "of the old-prompt random_structural with metrics of the new-prompt "
-    "file. Corrected figure-input CSVs are in outputs/rebuttal/e1/ "
-    "(generators not modified).\n")
 add("### Table 13 q3c cells - 3-rater consensus fix "
     "(phase0/phase0_table13_q3c_corrected.csv)\n")
 q3c = read(f"{R}/phase0/phase0_table13_q3c_corrected.csv")
@@ -432,9 +617,30 @@ add("Old: R .609 / P .529 / F1 .469 (the NEW-prompt random_structural row "
     "run; the local run of the same SHA-identical submission gives "
     "0.578/0.595/0.495; both round to the paper's Table 3 cells "
     "P .60/R .58/F1 .50).\n")
-add("### Fig 6 / Table 5\n")
-add("No change: the task31 CSV's ours rows are the old-prompt eval_systems "
-    "files, so the pairing is correct (e1/e1_fig6_table5_check.csv).\n")
+add("### Table 12 pooled ICC (B3; b/b3_table12_pooled.csv)\n")
+add("q3b: N 92 -> 120, ICC(A,k) 0.875 -> 0.789, ICC(A,1) 0.701 -> 0.555; "
+    "q3d: N 80 -> 103, ICC(A,k) 0.000 -> 0.323, ICC(A,1) 0.000 -> 0.137, "
+    "p 0.491 -> 0.007. Reason: the printed table came from the stored ICC "
+    "CSV generated before the last rater-file edit (N_Baseline.xlsx q3b/q3d "
+    "columns); the other 5 rows hold. The paper's E.1 per-system cells "
+    "(ST-top2 q1 0.29, q3 0.05) hold.\n")
+add("### Table 6 hedge cells + F6 token columns (B5)\n")
+add("ST-Baseline hedge 0.0118 -> 0.0080, ST-top1 hedge 0.0198 -> 0.0147 "
+    "(199-post scope; the other 16 rows hold). F6 tokens_before/after were "
+    "diluted by 199/343 for 16 of 18 rows and mixed-scope for "
+    "ST-Baseline/ST-top1; f6/f6_truncation.csv regenerated with 199-post "
+    "means (e.g. Constant-B 9.28 -> 16.00, Gold 42.42 -> 73.11 tokens, "
+    "ST-Baseline after 140.06 -> 69.52).\n")
+add("### Fig 3 / 13x13 heatmap inputs (B4)\n")
+add("system_scores.csv was a stale environment snapshot for every system "
+    "(BLUE CS 0.9122 vs 0.9058); regenerated in place from the canonical "
+    "per-post sources (b/b4_system_scores_diff.csv; 38 of 169 matrix cells "
+    "change, b/b4_rho_matrix_diff.csv). Fig 5 (16-system) cells hold "
+    "(b/b4_fig5_cells.csv). Fig 2/6 caption claim on Q2-vs-CT is wrong "
+    "under the plotted negated-CT convention (see the B2 audit section).\n")
+add("### Table 5 human means (B3)\n")
+add("27 of 28 cells hold; Ours q3c -0.35 -> -0.30 (the same 2-rater "
+    "consensus cell as Table 13's q3c fix).\n")
 
 # ── Index by reviewer point ───────────────────────────────────────────────────
 add("## Index by reviewer point\n")
@@ -447,7 +653,8 @@ POINTS = {
     "R1-3": [("J2", "j2/j2_agreement.csv, j2/j2_bootstrap.csv"),
              ("F4", "f4/f4_constants_combined.csv")],
     "R1-4": [],
-    "R2-W1": [("R1-1", "r11/r11_offtopic_rank_counts.csv")],
+    "R2-W1": [("R1-1", "r11/r11_offtopic_rank_counts_table17set.csv "
+                       "(supersedes r11/r11_offtopic_rank_counts.csv)")],
     "R2-W2": [], "R2-W3": [], "R2-W4": [], "R2-W5": [],
     "R2-W6": [("F2", "f2/f2_zero_shot.csv, f2/f2_one_shot_pooled.csv")],
     "R2-W7": [("F2", "f2/f2_one_shot_by_mode.csv, f2/f2_one_shot_pooled.csv")],
@@ -482,9 +689,10 @@ for point, tasks in POINTS.items():
     else:
         entries = "; ".join(f"{t} ({c})" for t, c in tasks)
         add(f"- **{point}**: {entries}.")
-add("- **W1** addition (2026-11-24): the off-topic constants' 2026 "
-    "average-rank counts are in the R1-1 section "
-    "(r11/r11_offtopic_rank_counts.csv).")
+add("- **W1** addition (2026-11-24, redone 2026-11-25): the off-topic "
+    "constants' 2026 average-rank counts on the paper's Table 17 set are in "
+    "the R1-1 section (r11/r11_offtopic_rank_counts_table17set.csv; "
+    "supersedes r11/r11_offtopic_rank_counts.csv).")
 add("")
 add("Pointers only; the numbers are in the sections and CSVs above.\n")
 
