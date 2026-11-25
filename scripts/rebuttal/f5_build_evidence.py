@@ -65,4 +65,26 @@ with open(out_path, "w", encoding="utf-8") as f:
 n_posts = sum(len(t["post_level"]) for t in submission.values())
 print(f"wrote {out_path}: {len(submission)} timelines, {n_posts} posts, "
       f"{n_spans_posts} posts with >=1 gold span")
+
+# ── assemble f5_ceiling.csv from the scoring runs (2026-11-24) ────────────────
+F5_CS = "clpsych2025/evaluation/results/results_dev_2026-11-24_21-48-47.csv"
+F5_FID = os.path.join(OUT, "abcd_fidelity_by_system.csv")
+if os.path.exists(F5_CS) and os.path.exists(F5_FID):
+    cs = pd.read_csv(F5_CS)
+    cs = cs[(cs["team_name"] == "evidence-span") & (cs["task"].astype(str) == "B")]
+    piv = cs.pivot_table(index="post_id", columns="metric", values="value")
+    fid = pd.read_csv(F5_FID).set_index("system").loc["evidence"]
+    ceiling = pd.DataFrame([{
+        "system": "Evidence (gold spans concatenated)",
+        "CS": round(float(piv["post_mean_consistency_gold"].mean()), 6),
+        "CT": round(float(piv["post_max_contradiction_gold"].mean()), 6),
+        "EA_gold": round(float(piv["post_max_entailment_gold"].mean()), 6),
+        "fidelity_R": round(float(fid["recall"]), 6),
+        "fidelity_P": round(float(fid["precision"]), 6),
+        "fidelity_F1": round(float(fid["f1"]), 6),
+        "note": "ceiling by construction for fidelity recall (summary IS the "
+                "gold evidence spans)",
+    }])
+    ceiling.to_csv(os.path.join(OUT, "f5_ceiling.csv"), index=False)
+    print("wrote f5_ceiling.csv")
 print("F5 submission DONE")
