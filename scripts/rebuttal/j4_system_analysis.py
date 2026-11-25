@@ -5,8 +5,10 @@ instructions).
 - mean judge rating per system per question with 95% bootstrap CI;
 - Spearman of system means (q1, q3, q3b, q3c) vs CS, CT, EA, fidelity
   P/R/F1: (a) across all real systems (Gold (summary) and the constants
-  excluded), (b) across the 7 non-oracle ST systems (ST-top2 = the 70B run),
-  (c) with all systems included (constants as a separate table);
+  excluded), (b) across the 7 shared-task systems (st_7 = ST-Baseline +
+  ST-top1..top6; ST-top2 = the 70B run; these are NOT oracle-free: ST-top2..top5
+  receive the gold Task A output), (c) with all systems included (constants as
+  a separate table);
 - system ranking by judge q1 vs rankings by CS and by fidelity F1 (Kendall tau);
 - B4 sanity: judge ratings for Gold (summary) / Constant-B / Constant-C /
   U1-U3 and q3a N/A counts per system (Gold (summary) post IDs listed).
@@ -105,7 +107,7 @@ Jq = J.copy()
 Jq["q3c_unsupported_elements"] = -Jq["q3c_unsupported_elements"]
 qmeans = Jq.groupby("system")[[c for c in JC]].mean()
 
-SETS = {"real_systems": REAL_SYSTEMS, "non_oracle_7": NON_ORACLE_7,
+SETS = {"real_systems": REAL_SYSTEMS, "st_7": NON_ORACLE_7,
         "all_18": sorted(SOURCES_KEYS := list(agg.index))}
 METRICS = ["cs", "ct", "ea", "fid_p", "fid_r", "fid_f1"]
 corr_rows = []

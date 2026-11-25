@@ -1,8 +1,9 @@
 """E2-E4 follow-ups from the 2026-11-24 checkpoint review.
 
-E2: explicit report of B2(b) - the 7 non-oracle systems - plus the 12-real-
-    system q3b/q3c vs fidelity R/P cells (all numbers already generated in
-    outputs/rebuttal/j4/j4_system_rank_corr.csv; this extracts them).
+E2: explicit report of B2(b) - the 7 shared-task systems (st_7) - plus the
+    12-real-system q3b/q3c vs fidelity R/P cells (all numbers already
+    generated in outputs/rebuttal/j4/j4_system_rank_corr.csv; this extracts
+    them).
 E3: the fid_f1-vs-q1 / cs_gold-vs-q1 rho-tie puzzle (same rounded rho, very
     different p): print exact rho and n per cell; within-system summary for
     fid_f1 and cs_gold vs q1 for all 12 real systems.
@@ -26,14 +27,14 @@ out2, out3, out4 = out_dir("e2"), out_dir("e3"), out_dir("e4")
 
 # ── E2 ────────────────────────────────────────────────────────────────────────
 rc = pd.read_csv("outputs/rebuttal/j4/j4_system_rank_corr.csv")
-non_oracle = rc[rc["set"] == "non_oracle_7"].copy()
+st7 = rc[rc["set"] == "st_7"].copy()
 real = rc[(rc["set"] == "real_systems")
           & (rc["question"].isin(["q3b", "q3c_negated"]))
           & (rc["metric"].isin(["fid_p", "fid_r"]))].copy()
-e2 = pd.concat([non_oracle, real], ignore_index=True)
+e2 = pd.concat([st7, real], ignore_index=True)
 e2.to_csv(os.path.join(out2, "e2_explicit_report.csv"), index=False)
 print("E2 wrote e2_explicit_report.csv")
-print(non_oracle[["question", "metric", "n_systems", "spearman_rho", "p_value"]]
+print(st7[["question", "metric", "n_systems", "spearman_rho", "p_value"]]
       .round(4).to_string(index=False))
 
 # ── E3 ────────────────────────────────────────────────────────────────────────
