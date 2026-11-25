@@ -1,24 +1,32 @@
 """F2 - label-source tests (REBUTTAL_AGENT_PLAN.md, W6/W7/R3-4).
 
 Zero-shot (Table 2 setting): gold vs predicted vs random for CS, fidelity F1,
-P, R separately, and mean asserted-category count. One-shot: same comparisons
-per retrieval mode, plus a pooled test (per-post score averaged across modes).
+P, R separately, mean asserted-category count (n_asserted), and the precision
+numerator n_correct = precision x n_asserted (A5 correction, 2026-11-24: the
+share of asserted categories that are correct, per label source, is reported
+with numerator and denominator separately in f2_zero_shot_asserted.csv).
+One-shot: same comparisons per retrieval mode, plus pooled tests.
 Paired Wilcoxon signed-rank with matched-pairs rank-biserial r; Holm
 correction within each metric family.
 
-EXISTING OUTPUTS ONLY. Gaps (reported in the CSVs, not silently dropped):
-- NEW-prompt per-post fidelity exists for: structural x {gold,pred,random},
-  semantic x {gold,pred}, hybrid-a0.50 x {gold,pred} (Aug/Oct runs).
-- Per-post fidelity for semantic-random, a0.50-random, and ALL a0.25/a0.75
-  conditions was never computed (only May old-prompt generations exist), so
-  those modes cannot enter fidelity tests; their CS is tested on the May runs.
-- The pooled test therefore averages over the modes available for both sides
-  of each pair (3 modes for gold-vs-pred, 1 for the random pairs); the CS
-  column additionally reports the full 5-mode pooled test on the May runs
-  (Table 9 setting).
+Pooled one-shot tests (A6 correction, 2026-11-24):
+- PRIMARY: "all 5 one-shot modes (old-prompt May runs)" - every pair, every
+  metric, over ONE prompt version (old/May 15). Per-post fidelity for all 15
+  old-prompt conditions comes from the dedicated NLI run
+  outputs/abcd_fidelity_may_oneshot/ (12 previously-missing conditions scored
+  2026-11-24 + the 3 already-scored ones rescored in the same run; the three
+  overlaps reproduce the existing OLD_* rows - checked in
+  f2_may_overlap_check.csv).
+- The new-prompt pooled variants (modes where both sides of the pair have a
+  new-prompt run: structural+semantic+hybrid-a0.50 for gold-vs-pred,
+  structural for the random pairs) are kept, separately labelled.
+- NEW-prompt generations do not exist for semantic-random, a0.50-random and
+  all a0.25/a0.75 conditions (only the May old-prompt runs exist) - listed in
+  f2_missing_conditions.csv.
 
 Outputs (outputs/rebuttal/f2/):
-  f2_zero_shot.csv, f2_one_shot_by_mode.csv, f2_one_shot_pooled.csv
+  f2_zero_shot.csv, f2_zero_shot_asserted.csv, f2_one_shot_by_mode.csv,
+  f2_one_shot_pooled.csv, f2_missing_conditions.csv, f2_may_overlap_check.csv
 """
 
 import os
@@ -95,10 +103,32 @@ for lab, sys_row in [("gold", "gold_zeroshot"), ("predicted", "predicted_zerosho
     f = fid_per_post(ZS_FID, sys_row)
     for m in METRICS_FID:
         zs[(lab, m)] = f[m]
+    # precision numerator: asserted categories that are correct (both key AND
+    # polarity in the gold slot set) = precision x n_asserted per post
+    zs[(lab, "n_correct")] = (f["precision"] * f["n_asserted"]).round(6)
+
+# A5: per-label-source asserted-category stats (numerator/denominator separate)
+ast_rows = []
+for lab in ["gold", "predicted", "random"]:
+    n_as = zs[(lab, "n_asserted")]
+    n_co = zs[(lab, "n_correct")]
+    ast_rows.append({
+        "label_source": lab, "n_posts": len(n_as),
+        "mean_n_asserted": round(float(n_as.mean()), 6),
+        "mean_n_correct": round(float(n_co.mean()), 6),
+        "share_correct_sum_num_over_sum_den": round(float(n_co.sum() / n_as.sum()), 6),
+        "mean_per_post_precision": round(float(zs[(lab, "precision")].mean()), 6),
+        "total_asserted": float(n_as.sum()),
+        "total_correct": float(n_co.sum()),
+    })
+ast = pd.DataFrame(ast_rows)
+ast.to_csv(os.path.join(OUT, "f2_zero_shot_asserted.csv"), index=False)
+print("wrote f2_zero_shot_asserted.csv")
+print(ast.to_string(index=False))
 
 zs_rows = []
 for a, b in PAIRS:
-    for r in pair_test(zs, a, b, ["cs"] + METRICS_FID):
+    for r in pair_test(zs, a, b, ["cs"] + METRICS_FID + ["n_correct"]):
         zs_rows.append({"a": a, "b": b, **r})
 zs_out = []
 run_family(zs_rows, ["metric"], zs_out)
@@ -175,8 +205,63 @@ md_df.to_csv(os.path.join(OUT, "f2_one_shot_by_mode.csv"), index=False)
 print("\nwrote f2_one_shot_by_mode.csv")
 
 # ── pooled across one-shot modes ─────────────────────────────────────────────
+# A6 (2026-11-24): per-post fidelity now exists for ALL 15 old-prompt May
+# conditions (outputs/abcd_fidelity_may_oneshot/, one NLI run), so the primary
+# pooled test uses ONE prompt version (old/May) over the same 5 modes for
+# every pair and every metric. New-prompt variants kept separately labelled.
+MAY_FID = "outputs/abcd_fidelity_may_oneshot/abcd_fidelity_per_summary.csv"
+MAY_FID_BY_SYSTEM = "outputs/abcd_fidelity_may_oneshot/abcd_fidelity_by_system.csv"
+
+# overlap check: the 3 conditions scored before must reproduce in the new run
+overlap = []
+existing_old = {"gold_hybrid-a0.50": ("outputs/abcd_fidelity/abcd_fidelity_by_system.csv",
+                                      "OLD_gold_hybrid-a0.50"),
+                "predicted_structural": ("outputs/abcd_fidelity/abcd_fidelity_by_system.csv",
+                                         "OLD_predicted_structural"),
+                "random_structural": ("outputs/abcd_fidelity_random/abcd_fidelity_by_system.csv",
+                                      "OLD_random_structural")}
+may_by = pd.read_csv(MAY_FID_BY_SYSTEM).set_index("system")
+for cond, (old_file, old_row) in existing_old.items():
+    old = pd.read_csv(old_file)
+    old = old[old["system"].astype(str).str.strip() == old_row].iloc[0]
+    new = may_by.loc["OLD_" + cond]
+    overlap.append({
+        "condition": cond, "old_file": old_file, "old_row": old_row,
+        "old_recall": round(old["recall"], 6), "old_precision": round(old["precision"], 6),
+        "old_f1": round(old["f1"], 6),
+        "may_run_recall": round(new["recall"], 6),
+        "may_run_precision": round(new["precision"], 6),
+        "may_run_f1": round(new["f1"], 6),
+        "max_abs_diff": round(max(abs(new["recall"] - old["recall"]),
+                                 abs(new["precision"] - old["precision"]),
+                                 abs(new["f1"] - old["f1"])), 6),
+    })
+ov_df = pd.DataFrame(overlap)
+ov_df.to_csv(os.path.join(OUT, "f2_may_overlap_check.csv"), index=False)
+print("\nwrote f2_may_overlap_check.csv")
+print(ov_df[["condition", "old_f1", "may_run_f1", "max_abs_diff"]].to_string(index=False))
+
 pooled_rows = []
-# fidelity metrics + CS on the new-prompt modes available for both sides
+# PRIMARY: old-prompt May runs, all 5 modes, every pair, every metric
+for a, b in PAIRS:
+    frame = {}
+    for lab in (a, b):
+        acc = {}
+        for m in ["cs"] + METRICS_FID + ["n_correct"]:
+            cols = []
+            for mode in MAY_MODES:
+                if m == "cs":
+                    cols.append(cs_per_post(MAY_CS, lab, mode))
+                else:
+                    f = fid_per_post(MAY_FID, f"OLD_{lab}_{mode}")
+                    cols.append(f[m] if m != "n_correct"
+                                else (f["precision"] * f["n_asserted"]).round(6))
+            frame[(lab, m)] = pd.concat(cols, axis=1).mean(axis=1)
+    frame = pd.DataFrame(frame)
+    for r in pair_test(frame, a, b, ["cs"] + METRICS_FID + ["n_correct"]):
+        pooled_rows.append({"variant": "all 5 one-shot modes (old-prompt May runs)",
+                           "a": a, "b": b, **r})
+# new-prompt modes available for both sides (fidelity + CS), kept and labelled
 for a, b in PAIRS:
     common_modes = [m for m in NEW_MODES if a in NEW_MODES[m] and b in NEW_MODES[m]]
     if not common_modes:
@@ -197,7 +282,8 @@ for a, b in PAIRS:
     for r in pair_test(frame, a, b, ["cs"] + METRICS_FID):
         pooled_rows.append({"variant": f"new-prompt modes ({'+'.join(common_modes)})",
                            "a": a, "b": b, **r})
-# CS on all 5 May modes (Table 9 setting)
+# CS on all 5 May modes only (the pre-A6 CS-only pooled test; the CS rows of
+# the primary variant above are the same test - kept for continuity)
 for a, b in PAIRS:
     cols = {lab: pd.concat([cs_per_post(MAY_CS, lab, m) for m in MAY_MODES], axis=1)
             .mean(axis=1) for lab in (a, b)}
@@ -216,4 +302,29 @@ pl_df.to_csv(os.path.join(OUT, "f2_one_shot_pooled.csv"), index=False)
 print("wrote f2_one_shot_pooled.csv")
 print(pl_df[["variant", "a", "b", "metric", "n_eff", "mean_diff", "p_value", "p_holm", "r"]]
       .round(4).to_string(index=False))
+
+# ── missing conditions (report, never silently drop) ──────────────────────────
+missing = []
+for lab in ["gold", "predicted", "random"]:
+    for mode in ["structural", "semantic", "hybrid-a0.25", "hybrid-a0.50",
+                 "hybrid-a0.75"]:
+        has_old_fid = True  # all 15 in outputs/abcd_fidelity_may_oneshot/
+        has_new = (lab, mode) in {k for k in [
+            ("gold", "structural"), ("gold", "semantic"), ("gold", "hybrid-a0.50"),
+            ("predicted", "structural"), ("predicted", "semantic"),
+            ("predicted", "hybrid-a0.50"), ("random", "structural")]}
+        if not has_new:
+            missing.append({
+                "condition": f"{lab} x {mode}",
+                "old_prompt_may_generation": "exists (official_run submission + "
+                                             "QUEN4bit task_b_results)",
+                "old_prompt_per_post_fidelity": "exists (abcd_fidelity_may_oneshot)",
+                "new_prompt_generation": "DOES NOT EXIST (never generated)",
+                "note": "new-prompt fidelity impossible; old-prompt fidelity "
+                        "enters the primary pooled test",
+            })
+pd.DataFrame(missing).to_csv(os.path.join(OUT, "f2_missing_conditions.csv"),
+                             index=False)
+print("\nwrote f2_missing_conditions.csv "
+      f"({len(missing)} conditions without a new-prompt generation)")
 print("\nF2 DONE")

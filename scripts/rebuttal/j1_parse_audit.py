@@ -17,9 +17,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pandas as pd
-from common import (JC, JUDGE_20B_1LLM, JUDGE_20B_PAPER, JUDGE_20B_PER_SUMMARY,
-                    JUDGE_20B_FULLRUN, REPO_ROOT, human_consensus,
-                    judge_consensus, load_judge_raw,
+from common import (JC, JUDGE_120B, JUDGE_20B_1LLM, JUDGE_20B_PAPER,
+                    JUDGE_20B_PER_SUMMARY, JUDGE_20B_FULLRUN, REPO_ROOT,
+                    human_consensus, judge_consensus, load_judge_raw,
                     out_dir, summary_lengths)
 from scipy.stats import mannwhitneyu
 
@@ -206,38 +206,64 @@ print(f"  judge q3a failures {len(judge_q3a_fail)} ∩ human q3a NA {len(human_q
       f"human-only {len(human_q3a_na - judge_q3a_fail)})")
 
 # (c)+(d) Table-14 statistics with PER-QUESTION n (pairwise) alongside the
-#     listwise n=88 version, per question.
+#     listwise n=88 version, per question - for BOTH judges (A3 correction,
+#     2026-11-24: full 7-question table, 20b and 120b, so every Table 14 cell
+#     can be compared against its per-question-n counterpart).
 from judge_agreement import icc_full  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 
 j20cons = judge_consensus(JUDGE_20B_PAPER)
+j120cons = judge_consensus(JUDGE_120B)
 listwise = pd.DataFrame(index=hcons.index)
 for c in JC:
     listwise[c + "_h"] = hcons[c]
     listwise[c + "_j"] = j20cons[c]
-listwise = listwise.dropna()  # the 88
+listwise = listwise.dropna()  # the 88 items behind Table 14
+
+# Table 14's stored values (the paper-support CSV the table was rendered from)
+paper14 = pd.read_csv("outputs/final_analysis/mistral_judge/judge_agreement.csv")
+p14 = paper14.set_index("question")
+
 arows = []
 for c in JC:
-    # pairwise: all items with both human and 20b values for this question
-    pair = pd.DataFrame({"h": hcons[c], "j": j20cons[c]}).dropna()
-    # listwise: same stats restricted to the 88
-    sub = listwise[[c + "_h", c + "_j"]]
-    rec = {"question": c, "n_pairwise": len(pair), "n_listwise": len(sub)}
-    for tag, dfp in [("pairwise", pair), ("listwise", sub)]:
-        h, j = dfp.iloc[:, 0], dfp.iloc[:, 1]
-        if len(dfp) >= 3 and h.nunique() > 1 and j.nunique() > 1:
-            icc = icc_full(dfp.to_numpy())
-            rho, p = spearmanr(h, j)
-            rec[f"icc2_1_{tag}"] = round(icc["ICC2_1"], 6)
-            rec[f"spearman_rho_{tag}"] = round(rho, 6)
-            rec[f"spearman_p_{tag}"] = p
+    for judge_name, jcons in [("20b", j20cons), ("120b", j120cons)]:
+        # pairwise: all items with both human and judge values for this question
+        pair = pd.DataFrame({"h": hcons[c], "j": jcons[c]}).dropna()
+        # listwise: same stats restricted to the Table-14 88-item set
+        lw = listwise.join(jcons[c].rename("j120"), how="left") if judge_name == "120b" \
+            else listwise
+        if judge_name == "120b":
+            sub = lw[[c + "_h", "j120"]].dropna()
         else:
-            rec[f"icc2_1_{tag}"] = float("nan")
-            rec[f"spearman_rho_{tag}"] = float("nan")
-            rec[f"spearman_p_{tag}"] = float("nan")
-    arows.append(rec)
+            sub = listwise[[c + "_h", c + "_j"]]
+        rec = {"question": c, "judge": judge_name,
+               "n_pairwise": len(pair), "n_listwise88": len(sub)}
+        for tag, dfp in [("pairwise", pair), ("listwise88", sub)]:
+            h, j = dfp.iloc[:, 0], dfp.iloc[:, 1]
+            if len(dfp) >= 3 and h.nunique() > 1 and j.nunique() > 1:
+                icc = icc_full(dfp.to_numpy())
+                rho, p = spearmanr(h, j)
+                rec[f"icc2_1_{tag}"] = round(icc["ICC2_1"], 6)
+                rec[f"spearman_rho_{tag}"] = round(rho, 6)
+                rec[f"spearman_p_{tag}"] = p
+            else:
+                rec[f"icc2_1_{tag}"] = float("nan")
+                rec[f"spearman_rho_{tag}"] = float("nan")
+                rec[f"spearman_p_{tag}"] = float("nan")
+        if judge_name == "20b" and c in p14.index:
+            rec["table14_icc"] = float(p14.loc[c, "ICC2_1"])
+            rec["table14_rho"] = float(p14.loc[c, "spearman_rho"])
+            rec["table14_n"] = int(p14.loc[c, "n"])
+        else:
+            rec["table14_icc"] = float("nan")
+            rec["table14_rho"] = float("nan")
+            rec["table14_n"] = -1
+        arows.append(rec)
 agree_q = pd.DataFrame(arows)
 agree_q.to_csv(os.path.join(OUT, "j1_agreement_per_question.csv"), index=False)
 print("wrote j1_agreement_per_question.csv")
-print(agree_q.round(4).to_string(index=False))
+print(agree_q[["question", "judge", "n_pairwise", "icc2_1_pairwise",
+               "spearman_rho_pairwise", "n_listwise88", "icc2_1_listwise88",
+               "spearman_rho_listwise88", "table14_icc", "table14_rho"]]
+      .round(4).to_string(index=False))
 
