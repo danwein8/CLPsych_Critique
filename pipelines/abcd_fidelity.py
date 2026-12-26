@@ -432,6 +432,9 @@ def main():
                              "defaults if --system is not given.")
     parser.add_argument("--device", default=None, help="cuda | cpu (default: auto).")
     parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--limit_posts", type=int, default=0,
+                        help="Smoke-test support: score only the first N posts "
+                             "per system (0 = all). Output is NOT a complete run.")
     parser.add_argument("--output_dir", default="./outputs")
     args = parser.parse_args()
 
@@ -476,9 +479,14 @@ def main():
 
     # Only score posts that have gold evidence (recall undefined otherwise).
     scored = summaries[summaries["_gold_spans"].map(len) > 0].reset_index(drop=True)
+    if args.limit_posts:
+        scored = (scored.groupby("system", group_keys=False)
+                  .apply(lambda g: g.head(args.limit_posts))
+                  .reset_index(drop=True))
     skipped = len(summaries) - len(scored)
     print(f"\nScoring {len(scored)} summaries with gold evidence "
-          f"(skipped {skipped} posts with no gold slots).")
+          f"(skipped {skipped} posts"
+          f"{'; limit_posts=' + str(args.limit_posts) if args.limit_posts else ' with no gold slots'}).")
 
     # ── NLI ──
     evaluator = Evaluator(device=args.device, batch_size=args.batch_size)

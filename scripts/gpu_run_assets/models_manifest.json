@@ -1,0 +1,28 @@
+{
+  "local_ollama_version": "0.40.26",
+  "models": {
+    "qwen2.5-14b-instruct": {
+      "tag": "qwen2.5-14b-instruct",
+      "pull_tag": "qwen2.5:14b-instruct",
+      "modelfile": "modelfile_qwen2.5-14b-instruct",
+      "modelfile_body_sha256": "4cd9d4a1754d95e667c5e14055e6c5c1b58a2cce3b97c41fac2200337a2b9c31",
+      "model_layer_digest_prefix": "2e9883b6fbab",
+      "quantization": "Q4_K_M",
+      "used_by_jobs": [
+        "B",
+        "C"
+      ]
+    },
+    "gpt-oss:20b": {
+      "tag": "gpt-oss:20b",
+      "pull_tag": "gpt-oss:20b",
+      "modelfile": "modelfile_gpt-oss-20b",
+      "modelfile_body_sha256": "178837ecc161b8514681f199c6448c11b28e801d81bc3e3bc29191243dd29de9",
+      "model_layer_digest_prefix": "e7b273f96360",
+      "quantization": "MXFP4",
+      "used_by_jobs": [
+        "D"
+      ]
+    }
+  }
+}

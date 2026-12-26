@@ -70,7 +70,31 @@ REBUTTAL_SYSTEMS = [
     ("Constant-U3", "eval_systems/constant-u3.json"),
 ]
 
-SYSTEM_SETS = {"human_eval": DEFAULT_SYSTEMS, "rebuttal_all": REBUTTAL_SYSTEMS}
+# GPU-run job D/E: the 160 summaries of the second annotation round — the
+# exact files the annotator sheets were built from (annotation/KEY_do_not_share.csv
+# / scripts/build_annotation_sheets.py SYSTEM_FILES), over the 40 posts in
+# annotation/post_ids.csv. Labels are the KEY's system names (result files
+# only; never written into annotation/sheets/).
+ANNOTATION_SYSTEMS = [
+    ("EAIonFlux 70B", "eval_systems/eaionflux.json"),
+    ("ST-Baseline", "eval_systems/BASELINE.json"),
+    ("Ours Gold/St (new prompt)", "eval_systems/gold_structural_newprompt.json"),
+    ("ST-top1 / BLUE", "outputs/BLUE/post_data_task_b_blue_baseline.csv"),
+]
+
+# J4 system labels that correspond to the annotation systems (same source
+# files; used by the seed-0 assembly to relabel reused raw outputs).
+J4_TO_ANNOTATION = {
+    "ST-Baseline": "ST-Baseline",
+    "ST-top1 (BLUE)": "ST-top1 / BLUE",
+    "ST-top2 (70B)": "EAIonFlux 70B",
+    "Ours Gold/St": "Ours Gold/St (new prompt)",
+}
+
+SYSTEM_SETS = {"human_eval": DEFAULT_SYSTEMS, "rebuttal_all": REBUTTAL_SYSTEMS,
+               "annotation": ANNOTATION_SYSTEMS}
+
+ANNOTATION_POST_IDS_FILE = "annotation/post_ids.csv"
 
 POST_DATA = "post_data.csv"
 GOLD_FILE = "clpsych2025/evaluation/data/dev.json"
@@ -186,9 +210,22 @@ def load_gold_post_ids(gold_file):
     return ids
 
 
+def load_annotation_post_ids():
+    """The 40 annotation-round post ids from annotation/post_ids.csv."""
+    import pandas as pd
+    df = pd.read_csv(os.path.join(REPO_ROOT, ANNOTATION_POST_IDS_FILE),
+                     dtype={"post_id": str})
+    ids = list(df["post_id"].astype(str))
+    assert len(ids) == 40 and len(set(ids)) == 40, \
+        f"expected 40 unique annotation posts, got {len(ids)}"
+    return set(ids), 40
+
+
 def resolve_post_set(posts_mode):
     if posts_mode == "human_eval":
         return set(HUMAN_EVAL_POSTS), 30
+    if posts_mode == "annotation":
+        return load_annotation_post_ids()
     return load_gold_post_ids(os.path.join(REPO_ROOT, GOLD_FILE)), 199
 
 
@@ -345,6 +382,10 @@ def run_check(args):
 
     if args.posts == "human_eval":
         post_ids, expected = set(HUMAN_EVAL_POSTS), 30
+    elif args.posts == "annotation":
+        post_ids, expected = load_annotation_post_ids()
+        check(f"{ANNOTATION_POST_IDS_FILE}: 40 posts", len(post_ids) == 40,
+              f"{len(post_ids)}")
     else:
         try:
             post_ids = load_gold_post_ids(os.path.join(REPO_ROOT, GOLD_FILE))
@@ -452,10 +493,13 @@ def main():
                    default="human_eval",
                    help="system set: human_eval = the 30-post x 4-system paper "
                         "run (default); rebuttal_all = J4's 18-system set over "
-                        "all gold posts")
-    p.add_argument("--posts", choices=["human_eval", "all"], default="human_eval",
-                   help="post set: the 30 human-eval posts (default) or all 199 "
-                        "gold posts (dev.json; J4)")
+                        "all gold posts; annotation = the 160 annotation-round "
+                        "summaries (4 KEY systems x 40 posts)")
+    p.add_argument("--posts", choices=["human_eval", "all", "annotation"],
+                   default="human_eval",
+                   help="post set: the 30 human-eval posts (default), all 199 "
+                   "gold posts (dev.json; J4), or the 40 annotation posts "
+                   "(annotation/post_ids.csv)")
     p.add_argument("--limit", type=int, default=0,
                    help="run only the first N prompts")
     p.add_argument("--mock", action="store_true",
@@ -507,7 +551,21 @@ def main():
         render_first_prompt(args, work)
 
     t0 = time.time()
-    if args.mock:
+    # group by system so raw output can be flushed after each system (J4
+    # checkpointing: a crash keeps everything already generated)
+    empties = []
+    by_system = {}
+    for w in work:
+        by_system.setdefault(w["system"], []).append(w)
+    todo_total = sum(len([w for w in chunk
+                          if (w["system"], w["post_id"]) not in done])
+                     for chunk in by_system.values())
+    backend = None
+    if todo_total == 0 and not args.mock:
+        # fully resumed (e.g. the seed-0 assembly reused every item): nothing
+        # to generate, skip the vLLM load entirely.
+        print("[judge-120b] all items already done — skipping model load")
+    elif args.mock:
         _mock_state = {"i": 0}
 
         def backend(chunk):
@@ -517,12 +575,6 @@ def main():
     else:
         backend = make_vllm_backend(args)
 
-    # group by system so raw output can be flushed after each system (J4
-    # checkpointing: a crash keeps everything already generated)
-    empties = []
-    by_system = {}
-    for w in work:
-        by_system.setdefault(w["system"], []).append(w)
     with open(raw_path, "a", encoding="utf-8") as raw_file:
         for si, (system, chunk) in enumerate(by_system.items()):
             todo = [w for w in chunk if (w["system"], w["post_id"]) not in done]
