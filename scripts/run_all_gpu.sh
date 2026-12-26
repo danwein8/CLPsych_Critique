@@ -204,11 +204,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# ── step 0: model setup (pull + create from the laptop Modelfiles) ───────────
+# ── step 0: model setup (verify-only — models are NEVER pulled or created) ───
 
 setup_models() {
     if is_done SETUP; then log "SETUP already done"; return 0; fi
-    log "JOB SETUP: ollama models (GPUs 4 only, port $PORT_SETUP)"
+    log "JOB SETUP: verify ollama models against the laptop exports (GPU 4, port $PORT_SETUP)"
     source_env 4
     wait_gpu 4 setup
     if ! start_ollama setup "$PORT_SETUP" 4; then return 1; fi
@@ -220,12 +220,18 @@ setup_models() {
     unset OLLAMA_HOST
     if [ "$rc" -eq 0 ]; then
         mark_done SETUP
+        [ "$DRY_RUN" = "0" ] && rm -f "$WORKDIR/logs/skip_B_C.model" "$WORKDIR/logs/skip_D.model"
         return 0
     fi
-    # rc bit 1 -> qwen failed (skip B+C); bit 2 -> gptoss failed (skip D)
+    # rc bit 1 -> qwen failed (skip B+C); bit 2 -> gptoss failed (skip D).
+    # A model that passes on a later attempt clears its skip file automatically.
+    if [ "$DRY_RUN" = "0" ]; then
+        [ $((rc & 1)) -eq 0 ] && rm -f "$WORKDIR/logs/skip_B_C.model"
+        [ $((rc & 2)) -eq 0 ] && rm -f "$WORKDIR/logs/skip_D.model"
+    fi
     [ $((rc & 1)) -ne 0 ] && { touch "$WORKDIR/logs/skip_B_C.model"; log "qwen model check FAILED — jobs B and C will be SKIPPED (D/E/F continue)"; }
     [ $((rc & 2)) -ne 0 ] && { touch "$WORKDIR/logs/skip_D.model"; log "gpt-oss:20b model check FAILED — job D will be SKIPPED (others continue)"; }
-    log "SETUP incomplete (code $rc) — it will be retried on the next invocation; per-model skip files above stay in effect"
+    log "SETUP incomplete (code $rc) — it will be retried on the next invocation; skip files clear automatically once their model passes"
     return 0
 }
 
@@ -256,7 +262,11 @@ job_a() {
 # ── job B: generation check ──────────────────────────────────────────────────
 
 job_b() {
-    if [ -f "$WORKDIR/logs/skip_B_C.model" ]; then log "job B SKIPPED (qwen model check failed)"; return 0; fi
+    local had_skip=0
+    if [ -f "$WORKDIR/logs/skip_B_C.model" ]; then
+        had_skip=1
+        log "job B: qwen skip file present — re-verifying the model (auto-clears if it passes)"
+    fi
     if is_done B; then log "job B already done"; return 0; fi
     log "JOB B: regenerate gold/structural (GPU 4, ollama :$PORT_B)"
     source_env 4
@@ -271,6 +281,10 @@ job_b() {
         touch "$WORKDIR/logs/skip_B_C.model"
         log "job B: qwen model verification FAILED — jobs B and C SKIPPED (D/E/F continue)"
         return 0
+    fi
+    if [ "$had_skip" = "1" ] && [ "$DRY_RUN" = "0" ]; then
+        rm -f "$WORKDIR/logs/skip_B_C.model"
+        log "job B: qwen model verifies now — skip file cleared"
     fi
     local t0=$SECONDS
     local limit_args=()
@@ -387,7 +401,11 @@ job_c() {
 # ── job D: 20b judge on the 160 annotation summaries ─────────────────────────
 
 job_d() {
-    if [ -f "$WORKDIR/logs/skip_D.model" ]; then log "job D SKIPPED (gpt-oss:20b model check failed)"; return 0; fi
+    local had_skip=0
+    if [ -f "$WORKDIR/logs/skip_D.model" ]; then
+        had_skip=1
+        log "job D: gpt-oss:20b skip file present — re-verifying the model (auto-clears if it passes)"
+    fi
     if is_done D; then log "job D already done"; return 0; fi
     log "JOB D: gpt-oss:20b judge, 160 summaries (GPU 5, ollama :$PORT_D)"
     source_env 5
@@ -402,6 +420,10 @@ job_d() {
         touch "$WORKDIR/logs/skip_D.model"
         log "job D: gpt-oss:20b verification FAILED — job D SKIPPED (others continue)"
         return 0
+    fi
+    if [ "$had_skip" = "1" ] && [ "$DRY_RUN" = "0" ]; then
+        rm -f "$WORKDIR/logs/skip_D.model"
+        log "job D: gpt-oss:20b verifies now — skip file cleared"
     fi
     local POST_IDS
     POST_IDS="$(tail -n +2 annotation/post_ids.csv | cut -d, -f1 | paste -sd, -)"

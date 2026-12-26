@@ -480,8 +480,8 @@ def main():
     # Only score posts that have gold evidence (recall undefined otherwise).
     scored = summaries[summaries["_gold_spans"].map(len) > 0].reset_index(drop=True)
     if args.limit_posts:
-        scored = (scored.groupby("system", group_keys=False)
-                  .apply(lambda g: g.head(args.limit_posts))
+        scored = (scored.groupby("system", sort=False)
+                  .head(args.limit_posts)
                   .reset_index(drop=True))
     skipped = len(summaries) - len(scored)
     print(f"\nScoring {len(scored)} summaries with gold evidence "

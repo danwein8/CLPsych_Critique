@@ -50,11 +50,14 @@ scp scripts/rebuttal/t10_rebuild_newprompt.py `
 ```
 
 The two Modelfiles are exported from the **laptop's** ollama (parameters,
-template, system prompt); the cluster models are *created from them* and then
-verified against the recorded digests (`qwen2.5-14b-instruct`:
-model-layer digest `sha256:2e9883b6fbab…`, Q4_K_M, `num_ctx 16384`;
-`gpt-oss:20b`: `sha256:e7b273f96360…`, MXFP4) and ollama version (laptop
-`0.40.26`).
+template, system prompt). The cluster models are **verified** against them —
+digest, quantization, and the PARAMETER/TEMPLATE/SYSTEM fields (the FROM line
+is ignored: tag vs blob path differs by design). The run **never pulls or
+creates a model**: `OLLAMA_MODELS` must already contain the laptop's blobs
+(copy them per §5 if the store is empty; a wrong digest is a hard FAIL).
+Expected: `qwen2.5-14b-instruct` model-layer digest `sha256:2e9883b6fbab…`,
+Q4_K_M, `num_ctx 16384`; `gpt-oss:20b` `sha256:e7b273f96360…`, MXFP4; ollama
+version laptop `0.40.26`.
 
 ### 1b. Gitignored data inputs (skip any that already exist on the cluster —
 preflight hashes will tell you if a copy is stale)
@@ -130,7 +133,8 @@ NLI model in HF_HOME (offline) · nltk punkt · cluster_env.sh.
 bash scripts/run_all_gpu.sh --smoke
 ```
 
-~30–40 min (dominated by the two model pulls and one 120b load). Writes
+~30–40 min (dominated by the one 120b model load; no model is ever
+downloaded — the store must already contain the laptop blobs, §1a/§5). Writes
 `outputs/gpu_smoke_<ts>/`; never touches `outputs/gpu_run_current` and never
 creates markers the full run could read. Smoke specifics: A = fidelity on 2
 posts (the 2025 scorer cannot score a 2-post submission — its full path is
@@ -213,7 +217,7 @@ these folders unchanged.
 | Step | Good result |
 |---|---|
 | preflight | all `[PASS]`; ollama versions equal (else a WARN line — digests are the hard check) |
-| setup | both models: digest/modelfile/quantization PASS + `runs on the GPU`; report written to `ollama_setup_report.json` |
+| setup | both models: digest/modelfile/quantization PASS + `runs on the GPU`; report written to `ollama_setup_report.json` (verify-only — never pulls or creates; a wrong digest is a hard FAIL telling you to copy the laptop blobs) |
 | A | status **ok**: CS = 0.8706 ± 0.001, Fidelity F1 = 0.514 ± 0.001 (199 posts each). If F1 is off by <0.005 the run STOPS and prints both numbers for your decision; anything worse stops everything |
 | B | CS within 0.005 of 0.8706 (status ok); `ollama ps` shows GPU; generation time recorded. If CS is off → `cs-off-skip-C` and the log says so clearly |
 | C | `verify_conditions`: 8 × `[PASS] … 199 entries, 199 one-shot summaries`; scorer output has 8 teams × 199; t10 rebuild prints the 6×3 grid and asserts 18 cells |
@@ -224,26 +228,50 @@ these folders unchanged.
 
 ## 5. Troubleshooting
 
-- **Digest mismatch on pull** (registry blob changed): copy the model from the
-  laptop instead. On the laptop (PowerShell):
+- **Digest mismatch or model missing from the store**: the run never pulls or
+  creates models — copy the blobs from the laptop. On the laptop (PowerShell;
+  `C:\Users\owner\.ollama\models` IS the store root, same `blobs\` +
+  `manifests\` layout as the cluster's OLLAMA_MODELS):
 
   ```powershell
-  cd C:\Users\owner\.ollama
-  # list the blobs belonging to the two manifests
+  cd C:\Users\owner\.ollama\models
+  # list the blobs belonging to the two manifests (config + layers)
   $blobs = @()
-  foreach ($m in @("models\manifests\registry.ollama.ai\library\qwen2.5-14b-instruct\latest",
-                   "models\manifests\registry.ollama.ai\library\gpt-oss\20b")) {
+  foreach ($m in @("manifests\registry.ollama.ai\library\qwen2.5-14b-instruct\latest",
+                   "manifests\registry.ollama.ai\library\gpt-oss\20b")) {
     $man = Get-Content $m | ConvertFrom-Json
-    $blobs += $man.config.digest + $man.layers.digest
+    $blobs += $man.config.digest          # config blob
+    $blobs += @($man.layers.digest)       # @() keeps a single layer an array
   }
-  $blobs   # e.g. sha256:2e9883b6fbab…
+  $blobs   # 8 digests, e.g. sha256:2e9883b6fbab… (qwen layers), sha256:e7b273f96360… (gpt-oss)
   ```
 
-  Then tar the blobs (name files `blobs\sha256-<hex>`, `:` → `-`) plus the two
-  manifest files, scp to the cluster, untar into
-  `/users/arozovskaya/dweiner/ollama_models/` preserving `blobs/` and
-  `manifests/…` structure, and re-run `bash scripts/run_all_gpu.sh` — setup
-  re-verifies and skips the pulls.
+  The blob files already exist under `blobs\`, already named `sha256-<hex>`
+  (the hex is the digest after `sha256:`) — no renaming needed. Stage just
+  these 8 blobs + the two manifests, tar, scp, untar:
+
+  ```powershell
+  $stage = "$env:TEMP\ollama_stage"
+  Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Path "$stage\blobs",
+      "$stage\manifests\registry.ollama.ai\library\qwen2.5-14b-instruct",
+      "$stage\manifests\registry.ollama.ai\library\gpt-oss" | Out-Null
+  foreach ($b in $blobs) {
+      Copy-Item ("blobs\sha256-" + ($b -replace 'sha256:', '')) "$stage\blobs\"
+  }
+  Copy-Item "manifests\registry.ollama.ai\library\qwen2.5-14b-instruct\latest" `
+      "$stage\manifests\registry.ollama.ai\library\qwen2.5-14b-instruct\"
+  Copy-Item "manifests\registry.ollama.ai\library\gpt-oss\20b" `
+      "$stage\manifests\registry.ollama.ai\library\gpt-oss\"
+  # plain tar, no -z: quantized weights are incompressible, gzip only adds time
+  tar -C $stage -cf ollama_blobs.tar blobs manifests
+  # scp ollama_blobs.tar <cluster>:/tmp/, then on the cluster:
+  #   mkdir -p /users/arozovskaya/dweiner/ollama_models
+  #   tar -C /users/arozovskaya/dweiner/ollama_models -xf /tmp/ollama_blobs.tar
+  ```
+
+  Then re-run `bash scripts/run_all_gpu.sh` — setup re-verifies, and any skip
+  file left by an earlier failure clears automatically once the model passes.
 
 - **nltk punkt missing** (run.py fails at import): `python -c "import nltk; nltk.download('punkt_tab')"`
   (downloads to NLTK_DATA; internet is reachable).
@@ -253,8 +281,9 @@ these folders unchanged.
   from the exported laptop Modelfile automatically.
 - **Setup partially failed** (e.g. only gpt-oss digest wrong): the run skips
   only the affected jobs (B+C for qwen, D for gpt-oss) and writes
-  `logs/skip_*.model`; setup is retried on the next invocation — delete the
-  skip file once the model is fixed.
+  `logs/skip_*.model`; setup is retried on the next invocation — once the
+  fixed model passes verification (setup rerun, or the job's own re-verify),
+  the skip file is removed automatically.
 - **A crashed run left `gpr*_*` files in `submissions_dev/`**: refuse-to-start
   is automatic; clean with
   `python scripts/gpu_run_helpers.py clean_submissions --prefixes gprA_,gprB_,gprC_,gprF_`.

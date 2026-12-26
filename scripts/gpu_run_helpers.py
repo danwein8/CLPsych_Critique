@@ -10,10 +10,14 @@ file paths, and aggregate scores.
 Subcommands:
   preflight                 no-GPU readiness checks (files+hashes+counts,
                             models, disk, ports, GPUs, ollama install)
-  ollama_setup              pull + create the two ollama models from the
-                            exported laptop Modelfiles, verify digests /
-                            quantization / parameters, confirm GPU inference
-  verify_model              re-verify one ollama model (digest/quant/modelfile)
+  ollama_setup              verify the two ollama models in OLLAMA_MODELS
+                            against the exported laptop Modelfiles (layer
+                            digest, quantization, PARAMETER/TEMPLATE/SYSTEM).
+                            NEVER pulls or recreates a model — a wrong digest
+                            is a hard FAIL (copy blobs from the laptop, RUN_GPU
+                            section 5)
+  verify_model              re-verify one ollama model (digest/quant/modelfile
+                            fields)
   job_a                     scoring check: 2025 scorer + fidelity on
                             gold_structural_newprompt (CS 0.8706, F1 0.514)
   job_b_score               convert + score job B's regenerated gold/structural
@@ -28,6 +32,7 @@ Subcommands:
 """
 
 import argparse
+import difflib
 import glob
 import hashlib
 import json
@@ -332,14 +337,13 @@ def cmd_preflight(args):
 
     # 7. disk space
     try:
-        if os.name == "posix":
-            out = subprocess.run(["df", "-BG", cluster_home], capture_output=True,
-                                 text=True, timeout=60).stdout.splitlines()
-            free_gb = int(out[1].split()[-2].rstrip("G"))
+        if os.path.exists(cluster_home):
+            free_gb = shutil.disk_usage(cluster_home).free / 2 ** 30
             check(f"disk free >= {DISK_MIN_GB} GB on {cluster_home}",
-                  free_gb >= DISK_MIN_GB, f"{free_gb} GB free")
+                  free_gb >= DISK_MIN_GB, f"{free_gb:.0f} GB free")
         else:
-            print("[INFO] disk check skipped (non-posix; cluster-only check)")
+            print(f"[INFO] disk check skipped ({cluster_home} does not exist "
+                  "here; cluster-only check)")
     except Exception as e:
         check("disk space query", False, str(e))
 
@@ -391,15 +395,6 @@ def _ollama(args_list, ollama_bin, host, timeout=3600):
                           text=True, env=env, timeout=timeout)
 
 
-def _modelfile_body(text):
-    """Normalized modelfile body: everything except comments, the FROM line
-    and blank lines (the FROM line differs blob-path vs tag by design)."""
-    lines = [ln for ln in text.split("\n")
-             if ln.strip() and not ln.startswith("# ")
-             and not ln.startswith("FROM ")]
-    return "\n".join(lines)
-
-
 def _from_digest(text):
     for ln in text.split("\n"):
         if ln.startswith("FROM "):
@@ -411,12 +406,102 @@ def _from_digest(text):
     return None
 
 
+# Top-level Modelfile directives. A line starting with one of these ends any
+# open block (TEMPLATE/SYSTEM bodies, MESSAGE/ADAPTER/LICENSE blocks).
+_MODELFILE_DIRECTIVES = ("FROM", "TEMPLATE", "SYSTEM", "PARAMETER",
+                         "MESSAGE", "ADAPTER", "LICENSE")
+
+
+def _parse_modelfile_fields(text):
+    """Field-wise Modelfile parse for the model-identity comparison.
+
+    Only PARAMETER, TEMPLATE and SYSTEM are kept; comments and the FROM line
+    are ignored (the FROM reference differs laptop-vs-cluster by design: tag
+    vs Windows/Linux blob path). Lines starting with '#' INSIDE a block are
+    block content (the gpt-oss harmony template contains '# Tools' etc.), so
+    comment-skipping applies only at top level.
+
+    Returns {"PARAMETER": sorted list of parameter lines,
+             "TEMPLATE": template block string,
+             "SYSTEM": system block string}.
+    """
+    params = []
+    blocks = {"TEMPLATE": [], "SYSTEM": []}
+    cur = None  # None (top level) | "TEMPLATE" | "SYSTEM" | "_ignore"
+    for ln in text.split("\n"):
+        top = ln.split(" ", 1)[0]
+        if cur is None:
+            if not ln.strip() or ln.startswith("#"):
+                continue
+            if top == "PARAMETER":
+                params.append(ln.strip())
+            elif top in ("TEMPLATE", "SYSTEM"):
+                cur = top
+                blocks[cur].append(ln[len(top):].strip())
+            elif top in ("FROM", "MESSAGE", "ADAPTER", "LICENSE"):
+                cur = "_ignore"  # this directive and its body are not compared
+            continue
+        if top in _MODELFILE_DIRECTIVES:
+            # a new top-level directive ends the open block
+            if top == "PARAMETER":
+                params.append(ln.strip())
+                cur = None
+            elif top in ("TEMPLATE", "SYSTEM"):
+                cur = top
+                blocks[cur].append(ln[len(top):].strip())
+            else:
+                cur = "_ignore"
+            continue
+        if cur != "_ignore":
+            blocks[cur].append(ln)
+    return {"PARAMETER": sorted(params),
+            "TEMPLATE": "\n".join(blocks["TEMPLATE"]),
+            "SYSTEM": "\n".join(blocks["SYSTEM"])}
+
+
+def _print_modelfile_diffs(tag, diffs):
+    """Print one unified diff per differing Modelfile field (never post data —
+    these fields are model config: parameters + chat template)."""
+    for fld in ("PARAMETER", "TEMPLATE", "SYSTEM"):
+        if fld not in diffs:
+            continue
+        exp, live = diffs[fld]
+        print(f"[FAIL] {tag}: {fld} differs (laptop export vs model in the store):")
+        exp_lines = exp if isinstance(exp, list) else exp.split("\n")
+        live_lines = live if isinstance(live, list) else live.split("\n")
+        d = list(difflib.unified_diff(exp_lines, live_lines,
+                                      fromfile="laptop-export", tofile="store",
+                                      lineterm=""))
+        for ln in d[:60]:
+            print("    " + ln)
+        if len(d) > 60:
+            print(f"    … ({len(d) - 60} more diff lines)")
+
+
 def _verify_one_model(tag, spec, ollama_bin, host):
-    """Returns dict verdict for one model (never prints content)."""
+    """Verdict for one model, comparing ONLY what is in the ollama store
+    (OLLAMA_MODELS) against the exported laptop Modelfile + manifest. The
+    model is NEVER pulled or recreated; a wrong digest is a hard FAIL.
+    Prints a unified diff for every differing PARAMETER/TEMPLATE/SYSTEM field.
+    Returns a verdict dict (model config only — never confidential data)."""
     out = _ollama(["show", "--modelfile", tag], ollama_bin, host)
-    mf = out.stdout
-    digest = _from_digest(mf)
-    body_ok = sha256_text(_modelfile_body(mf)) == spec["modelfile_body_sha256"]
+    mf_live = out.stdout or ""
+    if out.returncode != 0 or "FROM " not in mf_live:
+        return {"tag": tag, "digest": "", "digest_ok": False,
+                "modelfile_ok": False, "modelfile_diffs": [],
+                "quantization": None, "quantization_ok": False, "ok": False,
+                "error": f"model {tag!r} not found in the ollama store: "
+                         + ((out.stderr or out.stdout or "").strip()[-300:])}
+    digest = _from_digest(mf_live)
+    with open(os.path.join(ASSETS, spec["modelfile"]), encoding="utf-8") as f:
+        mf_export = f.read()
+    live = _parse_modelfile_fields(mf_live)
+    export = _parse_modelfile_fields(mf_export)
+    diffs = {fld: (export[fld], live[fld])
+             for fld in ("PARAMETER", "TEMPLATE", "SYSTEM")
+             if live[fld] != export[fld]}
+    if diffs:
+        _print_modelfile_diffs(tag, diffs)
     show = _ollama(["show", tag], ollama_bin, host).stdout
     quant = None
     for line in show.split("\n"):
@@ -425,15 +510,17 @@ def _verify_one_model(tag, spec, ollama_bin, host):
     digest_ok = bool(digest) and digest.startswith(spec["model_layer_digest_prefix"])
     quant_ok = quant == spec["quantization"]
     return {"tag": tag, "digest": (digest or "")[:12] + "…",
-            "digest_ok": digest_ok, "modelfile_ok": body_ok,
+            "digest_ok": digest_ok, "modelfile_ok": not diffs,
+            "modelfile_diffs": sorted(diffs),
             "quantization": quant, "quantization_ok": quant_ok,
-            "ok": digest_ok and body_ok and quant_ok}
+            "ok": digest_ok and not diffs and quant_ok}
 
 
 def cmd_ollama_setup(args):
     ollama_bin = os.environ.get("OLLAMA_BIN", "ollama")
     host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     manifest = load_json(os.path.join(ASSETS, "models_manifest.json"))
+    store = os.environ.get("OLLAMA_MODELS", "(OLLAMA_MODELS unset)")
     report = {"cluster_ollama_version": None,
               "local_ollama_version": manifest["local_ollama_version"],
               "models": {}}
@@ -454,45 +541,19 @@ def cmd_ollama_setup(args):
 
     for tag, spec in manifest["models"].items():
         print(f"\n=== ollama model: {tag} ===")
-        modelfile = os.path.join(ASSETS, spec["modelfile"])
-        pull_tag = spec["pull_tag"]
-        print(f"[setup] pulling {pull_tag} (registry.ollama.ai)…")
-        r = _ollama(["pull", pull_tag], ollama_bin, host, timeout=4 * 3600)
-        if r.returncode != 0:
-            print(f"[FAIL] pull failed: {r.stderr.strip()[-300:]}")
-            report["models"][tag] = {"ok": False, "error": "pull failed"}
-            continue
-        if pull_tag != tag:
-            # qwen: create the exact tag (custom num_ctx etc.) from the
-            # exported Modelfile
-            print(f"[setup] creating {tag} from {spec['modelfile']}…")
-            r = _ollama(["create", tag, "-f", modelfile], ollama_bin, host)
-            if r.returncode != 0:
-                print(f"[FAIL] create failed: {r.stderr.strip()[-300:]}")
-                report["models"][tag] = {"ok": False, "error": "create failed"}
-                continue
-        else:
-            # same tag: only (re)create if the pulled modelfile body differs
-            # from the exported laptop one (e.g. template changed between
-            # ollama versions). Use a temporary -base tag to avoid a
-            # self-referential create.
-            cur = _ollama(["show", "--modelfile", tag], ollama_bin, host).stdout
-            if sha256_text(_modelfile_body(cur)) != spec["modelfile_body_sha256"]:
-                print("[setup] modelfile differs from the laptop export — "
-                      "recreating from the exported Modelfile…")
-                base = tag + "-base"
-                _ollama(["cp", tag, base], ollama_bin, host)
-                r = _ollama(["create", tag, "-f", modelfile], ollama_bin, host)
-                _ollama(["rm", base], ollama_bin, host)
-                if r.returncode != 0:
-                    print(f"[FAIL] create failed: {r.stderr.strip()[-300:]}")
-                    report["models"][tag] = {"ok": False,
-                                             "error": "create failed"}
-                    continue
+        print(f"[setup] verify-only: never pulls or recreates — using what is "
+              f"in the store at {store}")
         verdict = _verify_one_model(tag, spec, ollama_bin, host)
         for k in ("digest_ok", "modelfile_ok", "quantization_ok"):
             print(f"[{'PASS' if verdict[k] else 'FAIL'}] {tag} {k}"
                   f" ({verdict.get(k.replace('_ok', ''))})")
+        if verdict.get("error"):
+            print(f"[FAIL] {tag} {verdict['error']}")
+        if not verdict["digest_ok"] and not verdict.get("error"):
+            print(f"[FAIL] {tag} layer digest is wrong — the store at {store} "
+                  "does not hold the laptop's model. This script never pulls "
+                  "or creates models; copy the blobs from the laptop "
+                  "(RUN_GPU.md section 5) and re-run.")
         # GPU inference check: tiny generation, then read `ollama ps`
         if verdict["ok"]:
             print(f"[setup] test-loading {tag} for the GPU check…")
@@ -514,7 +575,8 @@ def cmd_ollama_setup(args):
     dump_json(report, args.report)
     # exit code: 0 = all ok; bit 1 = qwen failed (skip B+C); bit 2 = gptoss
     # failed (skip D); 3 = both failed. The per-model verdicts are in the
-    # report JSON.
+    # report JSON. A model that failed is re-verified (and its skip file
+    # auto-cleared on success) whenever setup or the job re-runs.
     code = 0
     for tag, v in report["models"].items():
         failed = not (v.get("ok") and v.get("gpu_ok", True))
@@ -540,6 +602,13 @@ def cmd_verify_model(args):
     for k in ("digest_ok", "modelfile_ok", "quantization_ok"):
         print(f"[{'PASS' if verdict[k] else 'FAIL'}] {args.tag} {k}"
               f" ({verdict.get(k.replace('_ok', ''))})")
+    if verdict.get("error"):
+        print(f"[FAIL] {args.tag} {verdict['error']}")
+    elif not verdict["digest_ok"]:
+        print(f"[FAIL] {args.tag} layer digest is wrong — the ollama store "
+              "(OLLAMA_MODELS) does not hold the laptop's model. Copy the "
+              "blobs from the laptop (RUN_GPU.md section 5); models are never "
+              "pulled or created by this run.")
     print(f"verify_model result: {'PASS' if verdict['ok'] else 'FAIL'}")
     return 0 if verdict["ok"] else 1
 
