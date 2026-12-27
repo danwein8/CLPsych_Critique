@@ -41,7 +41,9 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from sklearn.metrics.pairwise import cosine_similarity
 
-from llama_cpp import Llama
+# llama_cpp is imported lazily inside load_model(): the ollama-backed path
+# (USE_OLLAMA=True, used for every run behind the paper's numbers) never
+# touches it, and the GPU cluster has no llama_cpp installed.
 from sentence_transformers import SentenceTransformer
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -378,6 +380,8 @@ def load_model(model_path: str = None, n_ctx: int = 16384, n_gpu_layers: int = -
         print("Model loaded successfully (ollama backend)")
         return llm
 
+    from llama_cpp import Llama  # lazy: only the non-ollama path needs it
+
     if model_path and os.path.exists(model_path):
         print(f"Loading model from local path: {model_path}")
         llm = Llama(
@@ -399,7 +403,7 @@ def load_model(model_path: str = None, n_ctx: int = 16384, n_gpu_layers: int = -
     return llm
 
 
-def generate(llm: Llama, prompt: str, max_tokens: int = 16384, temperature: float = 0.01) -> str:
+def generate(llm, prompt: str, max_tokens: int = 16384, temperature: float = 0.01) -> str:
     """Generate a completion from the model using chat format."""
     response = llm.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
@@ -545,7 +549,7 @@ def parse_abcd_prediction(raw_output: str) -> str:
     return "UNKNOWN"
 
 def run_abcd_classification(
-    llm: Llama,
+    llm,
     posts: list[PostProfile],
     use_context: bool = True,
     verbose: bool = True,
@@ -986,7 +990,7 @@ Summary:"""
 
 
 def run_task_b(
-    llm: Llama,
+    llm,
     target_posts: list[PostProfile],
     retrieval_pool: list[PostProfile],
     use_predicted: bool = False,
@@ -1124,7 +1128,7 @@ def print_retrieval_analysis(posts: list[PostProfile]):
 # ── Leave-One-Timeline-Out Cross-Validation ──────────────────────────────────
 
 def run_cross_validation(
-    llm: Llama,
+    llm,
     posts: list[PostProfile],
     use_predicted: bool = False,
     output_dir: str = "./outputs",

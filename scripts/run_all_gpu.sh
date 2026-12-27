@@ -31,7 +31,7 @@ DATA_DIR="${DATA_DIR:-$CLUSTER_HOME/data/train-clpsych2025-v2}"
 OLLAMA_BIN="${OLLAMA_BIN:-$CLUSTER_HOME/bin/ollama}"
 OLLAMA_MODELS_DIR="${OLLAMA_MODELS:-$CLUSTER_HOME/ollama_models}"
 HELPERS="$REPO_ROOT/scripts/gpu_run_helpers.py"
-PY=python
+PY="${PY:-python}"   # env-overridable (testing); the cluster venv via cluster_env.sh
 
 PORT_B=11435   # job B (check generation)  — never 11434 (shared server)
 PORT_C=11436   # job C (8 conditions)
@@ -118,20 +118,46 @@ wait_gpu() {  # $1 = physical index, $2 = label; waits forever, never kills
     done
 }
 
-start_ollama() {  # $1 = name, $2 = port, $3 = gpu
-    wait_gpu "$3" "ollama-$1"
-    if [ "$DRY_RUN" = "1" ]; then log "[dry-run] would start ollama $1 on :$2 (GPU $3)"; return 0; fi
-    OLLAMA_HOST="127.0.0.1:$2" OLLAMA_MODELS="$OLLAMA_MODELS_DIR" OLLAMA_KEEP_ALIVE=-1h \
-        CUDA_VISIBLE_DEVICES="$3" nohup "$OLLAMA_BIN" serve \
-        > "$WORKDIR/logs/ollama_$1.log" 2>&1 &
-    local pid=$!
-    echo "$pid" > "$WORKDIR/pids/ollama_$1.pid"
-    local i
-    for i in $(seq 1 60); do
-        curl -s "http://127.0.0.1:$2/" >/dev/null 2>&1 && { log "ollama $1 up on :$2 (pid $pid)"; return 0; }
-        sleep 2
+start_ollama() {  # $1 = name, $2 = port, $3 = gpu; CUDA-only, never Vulkan/CPU, up to 3 tries
+    local attempt
+    for attempt in 1 2 3; do
+        wait_gpu "$3" "ollama-$1"
+        if [ "$DRY_RUN" = "1" ]; then log "[dry-run] would start ollama $1 on :$2 (GPU $3; CUDA-only, Vulkan disabled)"; return 0; fi
+        # OLLAMA_VULKAN=0: ollama 0.40.26 boolean env (verified against the
+        # binary's config dump) — Vulkan ignored CUDA_VISIBLE_DEVICES and saw
+        # all 8 GPUs, so it is disabled here too. OLLAMA_NOPRUNE=1: the store
+        # is hand-copied; the server must never prune blobs. OLLAMA_DEBUG=1 so
+        # the library=CUDA device line is in the server log.
+        OLLAMA_HOST="127.0.0.1:$2" OLLAMA_MODELS="$OLLAMA_MODELS_DIR" OLLAMA_KEEP_ALIVE=-1h \
+            OLLAMA_VULKAN=0 OLLAMA_NOPRUNE=1 OLLAMA_DEBUG=1 \
+            CUDA_VISIBLE_DEVICES="$3" nohup "$OLLAMA_BIN" serve \
+            > "$WORKDIR/logs/ollama_$1.log" 2>&1 &
+        local pid=$!
+        echo "$pid" > "$WORKDIR/pids/ollama_$1.pid"
+        local i up=0
+        for i in $(seq 1 60); do
+            curl -s "http://127.0.0.1:$2/" >/dev/null 2>&1 && { up=1; break; }
+            sleep 2
+        done
+        if [ "$up" != "1" ]; then
+            log "ERROR: ollama $1 did not come up on :$2 (attempt $attempt/3) — see $WORKDIR/logs/ollama_$1.log"
+            stop_ollama "$1"; sleep 5; continue
+        fi
+        # CUDA discovery can lag behind the HTTP server (first start hit the
+        # llama-server GPU-discovery watchdog timeout): wait up to 90 s for a
+        # library=CUDA device in the server log, then restart if absent.
+        for i in $(seq 1 45); do
+            grep -Eqi "library=cuda" "$WORKDIR/logs/ollama_$1.log" && break
+            sleep 2
+        done
+        if grep -Eqi "library=cuda" "$WORKDIR/logs/ollama_$1.log"; then
+            log "ollama $1 up on :$2 (pid $pid; library=CUDA confirmed in the server log)"
+            return 0
+        fi
+        log "ollama $1 up on :$2 but NO library=CUDA device in the server log (attempt $attempt/3)$(grep -Ei 'watchdog|timed out' "$WORKDIR/logs/ollama_$1.log" | head -1 | sed 's/^/; last error: /')"
+        stop_ollama "$1"; sleep 5
     done
-    log "ERROR: ollama $1 did not come up on :$2 (see $WORKDIR/logs/ollama_$1.log)"
+    log "ERROR: ollama $1 never started with a CUDA device after 3 attempts — refusing to run on CPU or Vulkan. See $WORKDIR/logs/ollama_$1.log"
     return 1
 }
 
@@ -196,9 +222,15 @@ cleanup() {
        || [ -e "$WORKDIR/jobF_result.json" ] || [ -d "$WORKDIR/scoring_c" ] \
        || [ -d "$WORKDIR/judge20b" ] \
        || [ -d "$WORKDIR/llm_judge_gptoss120b_seed0" ]; then
-        "$PY" "$HELPERS" summary --run_dir "$WORKDIR" >> "$MASTER_LOG" 2>&1 || true
+        "$PY" "$HELPERS" summary --run_dir "$WORKDIR" \
+            --marker_suffix "$MARKER_SUFFIX" >> "$MASTER_LOG" 2>&1 || true
     fi
     log "cleanup done — exiting $code"
+    # a smoke run ALWAYS ends with exactly one verdict line (the last output
+    # of the run, whatever path led here)
+    if is_smoke && [ -f "$WORKDIR/SUMMARY.md" ]; then
+        sed -n 's/^\*\*\(SMOKE .*[^*]\)\*\*$/\1/p' "$WORKDIR/SUMMARY.md" | tail -1
+    fi
     exit "$code"
 }
 trap cleanup EXIT
@@ -214,10 +246,11 @@ setup_models() {
     if ! start_ollama setup "$PORT_SETUP" 4; then return 1; fi
     export OLLAMA_HOST="http://127.0.0.1:$PORT_SETUP"
     export OLLAMA_BIN
+    export OLLAMA_MODELS="$OLLAMA_MODELS_DIR"
     xrun "$PY" "$HELPERS" ollama_setup --report "$WORKDIR/ollama_setup_report.json"
     local rc=$?
     stop_ollama setup
-    unset OLLAMA_HOST
+    unset OLLAMA_HOST OLLAMA_MODELS
     if [ "$rc" -eq 0 ]; then
         mark_done SETUP
         [ "$DRY_RUN" = "0" ] && rm -f "$WORKDIR/logs/skip_B_C.model" "$WORKDIR/logs/skip_D.model"
@@ -274,12 +307,24 @@ job_b() {
     if ! start_ollama check "$PORT_B" 4; then return 1; fi
     export OLLAMA_HOST="http://127.0.0.1:$PORT_B"
     export OLLAMA_BIN
+    export OLLAMA_MODELS="$OLLAMA_MODELS_DIR"
     xrun "$PY" "$HELPERS" verify_model --tag qwen2.5-14b-instruct
     local rc=$?
     if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
-        stop_ollama check; unset OLLAMA_HOST
+        stop_ollama check; unset OLLAMA_HOST OLLAMA_MODELS
         touch "$WORKDIR/logs/skip_B_C.model"
         log "job B: qwen model verification FAILED — jobs B and C SKIPPED (D/E/F continue)"
+        return 0
+    fi
+    # hard GPU-placement check BEFORE any generation: the model must be on
+    # physical GPU 4 (nvidia-smi process check), never CPU or Vulkan
+    xrun "$PY" "$HELPERS" confirm_gpu --tag qwen2.5-14b-instruct --gpu 4 \
+        --server_pid "$(cat "$WORKDIR/pids/ollama_check.pid" 2>/dev/null || echo 0)"
+    rc=$?
+    if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
+        stop_ollama check; unset OLLAMA_HOST OLLAMA_MODELS
+        touch "$WORKDIR/logs/skip_B_C.model"
+        log "job B: qwen NOT confirmed on physical GPU 4 — jobs B and C SKIPPED (D/E/F continue)"
         return 0
     fi
     if [ "$had_skip" = "1" ] && [ "$DRY_RUN" = "0" ]; then
@@ -295,7 +340,7 @@ job_b() {
     rc=$?
     local gen_s=$((SECONDS - t0))
     if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
-        stop_ollama check; unset OLLAMA_HOST
+        stop_ollama check; unset OLLAMA_HOST OLLAMA_MODELS
         log "job B generation FAILED (rc=$rc) — see $WORKDIR/logs/jobB.log"
         return 1
     fi
@@ -309,7 +354,7 @@ job_b() {
         fi
     fi
     stop_ollama check
-    unset OLLAMA_HOST
+    unset OLLAMA_HOST OLLAMA_MODELS
     local gen_json
     gen_json="$(ls -t "$WORKDIR"/sweep_check/task_b_results_gold_structural_*.json 2>/dev/null | head -1)"
     if [ "$DRY_RUN" = "0" ] && [ -z "$gen_json" ]; then
@@ -349,6 +394,25 @@ job_c() {
     if ! start_ollama full "$PORT_C" 4; then return 1; fi
     export OLLAMA_HOST="http://127.0.0.1:$PORT_C"
     export OLLAMA_BIN
+    export OLLAMA_MODELS="$OLLAMA_MODELS_DIR"
+    # verify the model + hard GPU-placement check BEFORE any generation
+    xrun "$PY" "$HELPERS" verify_model --tag qwen2.5-14b-instruct
+    local rc=$?
+    if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
+        stop_ollama full; unset OLLAMA_HOST OLLAMA_MODELS
+        touch "$WORKDIR/logs/skip_B_C.model"
+        log "job C: qwen model verification FAILED — job C SKIPPED"
+        return 0
+    fi
+    xrun "$PY" "$HELPERS" confirm_gpu --tag qwen2.5-14b-instruct --gpu 4 \
+        --server_pid "$(cat "$WORKDIR/pids/ollama_full.pid" 2>/dev/null || echo 0)"
+    rc=$?
+    if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
+        stop_ollama full; unset OLLAMA_HOST OLLAMA_MODELS
+        touch "$WORKDIR/logs/skip_B_C.model"
+        log "job C: qwen NOT confirmed on physical GPU 4 — job C SKIPPED"
+        return 0
+    fi
     local cond_args=() limit_args=()
     if is_smoke; then
         cond_args=(--conditions random_semantic); limit_args=(--limit_posts 2)
@@ -367,12 +431,12 @@ job_c() {
         "${cond_args[@]}" "${limit_args[@]}"
     local rc=$?
     if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
-        stop_ollama full; unset OLLAMA_HOST
+        stop_ollama full; unset OLLAMA_HOST OLLAMA_MODELS
         log "job C generation FAILED (rc=$rc) — see $WORKDIR/logs/jobC.log"
         return 1
     fi
     stop_ollama full
-    unset OLLAMA_HOST
+    unset OLLAMA_HOST OLLAMA_MODELS
     if is_smoke; then
         log "job C smoke: generation only (2 posts, no scoring)"
         [ "$DRY_RUN" = "0" ] && mark_done C
@@ -413,12 +477,23 @@ job_d() {
     if ! start_ollama d "$PORT_D" 5; then return 1; fi
     export OLLAMA_HOST="http://127.0.0.1:$PORT_D"
     export OLLAMA_BIN
+    export OLLAMA_MODELS="$OLLAMA_MODELS_DIR"
     xrun "$PY" "$HELPERS" verify_model --tag gpt-oss:20b
     local rc=$?
     if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
-        stop_ollama d; unset OLLAMA_HOST
+        stop_ollama d; unset OLLAMA_HOST OLLAMA_MODELS
         touch "$WORKDIR/logs/skip_D.model"
         log "job D: gpt-oss:20b verification FAILED — job D SKIPPED (others continue)"
+        return 0
+    fi
+    # hard GPU-placement check BEFORE any judging: physical GPU 5 only
+    xrun "$PY" "$HELPERS" confirm_gpu --tag gpt-oss:20b --gpu 5 \
+        --server_pid "$(cat "$WORKDIR/pids/ollama_d.pid" 2>/dev/null || echo 0)"
+    rc=$?
+    if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
+        stop_ollama d; unset OLLAMA_HOST OLLAMA_MODELS
+        touch "$WORKDIR/logs/skip_D.model"
+        log "job D: gpt-oss:20b NOT confirmed on physical GPU 5 — job D SKIPPED (others continue)"
         return 0
     fi
     if [ "$had_skip" = "1" ] && [ "$DRY_RUN" = "0" ]; then
@@ -440,13 +515,13 @@ job_d() {
         --output_dir "$WORKDIR/judge20b" "${max_posts[@]}"
     rc=$?
     if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "0" ]; then
-        stop_ollama d; unset OLLAMA_HOST
+        stop_ollama d; unset OLLAMA_HOST OLLAMA_MODELS
         log "job D FAILED (rc=$rc) — see $WORKDIR/logs/jobD.log"; return 1
     fi
     local judge_s=$((SECONDS - t0))
     echo "judge runtime_s: $judge_s" >> "$WORKDIR/logs/jobD.log"
     stop_ollama d
-    unset OLLAMA_HOST
+    unset OLLAMA_HOST OLLAMA_MODELS
     if is_smoke; then
         xrun "$PY" "$HELPERS" verify_judge_csv --path "$WORKDIR/judge20b/llm_judge_per_summary.csv" \
             --expected 8 --per_system 2 --n_systems 1
@@ -582,6 +657,7 @@ if want E; then
     log "job E log: $WORKDIR/logs/jobE.log"
 fi
 
-"$PY" "$HELPERS" summary --run_dir "$WORKDIR" >> "$MASTER_LOG" 2>&1 || true
+"$PY" "$HELPERS" summary --run_dir "$WORKDIR" \
+    --marker_suffix "$MARKER_SUFFIX" >> "$MASTER_LOG" 2>&1 || true
 log "=== run complete — SUMMARY.md in $WORKDIR ==="
 exit 0

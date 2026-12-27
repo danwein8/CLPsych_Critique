@@ -11,13 +11,15 @@ Subcommands:
   preflight                 no-GPU readiness checks (files+hashes+counts,
                             models, disk, ports, GPUs, ollama install)
   ollama_setup              verify the two ollama models in OLLAMA_MODELS
-                            against the exported laptop Modelfiles (layer
-                            digest, quantization, PARAMETER/TEMPLATE/SYSTEM).
-                            NEVER pulls or recreates a model — a wrong digest
-                            is a hard FAIL (copy blobs from the laptop, RUN_GPU
-                            section 5)
-  verify_model              re-verify one ollama model (digest/quant/modelfile
-                            fields)
+                            by EXACT manifest-digest comparison (config +
+                            every layer; manifests-v2 first, then manifests,
+                            same order ollama 0.40 reads). NEVER pulls or
+                            recreates a model — any mismatch is a hard FAIL
+                            (copy blobs from the laptop, RUN_GPU section 5)
+  verify_model              re-verify one ollama model (digests/quantization)
+  confirm_gpu               load a model once and prove it runs on the
+                            ASSIGNED physical GPU (nvidia-smi process check;
+                            never CPU, never Vulkan) before B/C/D generate
   job_a                     scoring check: 2025 scorer + fidelity on
                             gold_structural_newprompt (CS 0.8706, F1 0.514)
   job_b_score               convert + score job B's regenerated gold/structural
@@ -32,7 +34,6 @@ Subcommands:
 """
 
 import argparse
-import difflib
 import glob
 import hashlib
 import json
@@ -101,6 +102,15 @@ BACKUP_SYSTEM = "Ours Rand/St (old prompt)"
 DISK_MIN_GB = 50
 PORTS = [11435, 11436, 11437, 11439]
 NLI_MODEL = "MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli"
+
+# Every third-party package jobs A-F import (incl. the official scorer's own
+# modules: nli_scorer/span_scorer/wellbeing_scorer). Preflight imports each
+# and reports ALL missing at once. llama_cpp is deliberately absent: pipeline
+# generation runs through ollama (USE_OLLAMA=True) and pipeline.py imports
+# llama_cpp only inside load_model's non-ollama branch.
+REQUIRED_PACKAGES = ["pandas", "numpy", "scipy", "sklearn", "nltk", "tqdm",
+                     "torch", "transformers", "bert_score",
+                     "sentence_transformers", "ollama", "vllm"]
 
 
 def rel(path):
@@ -381,6 +391,30 @@ def cmd_preflight(args):
     except ImportError:
         check("nltk importable", False)
 
+    # 11. every third-party package jobs A-F import (this venv): import each
+    # one and report ALL missing at once (not fail-fast). llama_cpp is
+    # deliberately not required — generation runs through ollama.
+    import importlib
+    missing = []
+    for mod in REQUIRED_PACKAGES:
+        try:
+            importlib.import_module(mod)
+        except Exception as e:
+            missing.append(f"{mod} ({type(e).__name__})")
+    check(f"python packages for jobs A-F ({len(REQUIRED_PACKAGES)})",
+          not missing,
+          f"missing: {', '.join(missing)}" if missing
+          else "all importable")
+    if not missing:
+        print("[INFO] llama_cpp intentionally NOT required (ollama-only "
+              "generation backend; pipeline.py imports it lazily)")
+
+    # 12. mpnet embedding model in HF_HOME (pipeline retrieval; offline)
+    mpnet_cache = os.path.join(
+        hf_home, "hub", "models--sentence-transformers--all-mpnet-base-v2")
+    check("mpnet embedding model in HF_HOME (retrieval, offline)",
+          os.path.isdir(mpnet_cache), mpnet_cache)
+
     print(f"\npreflight result: {'PASS' if ok[0] else 'FAIL'}"
           + (f" ({len(warn)} warning(s))" if warn else ""))
     return 0 if ok[0] else 1
@@ -395,125 +429,244 @@ def _ollama(args_list, ollama_bin, host, timeout=3600):
                           text=True, env=env, timeout=timeout)
 
 
-def _from_digest(text):
-    for ln in text.split("\n"):
-        if ln.startswith("FROM "):
-            ref = ln[5:].strip()
-            if "sha256:" in ref:
-                return ref.split("sha256:")[1]
-            if "sha256-" in ref:
-                return ref.split("sha256-")[1].split()[0]
-    return None
+def _store_manifest(store, tag):
+    """Read the cluster store's manifest for a model tag, mirroring ollama
+    0.40's lookup order: manifests-v2 first, then manifests. 'name' or
+    'name:tag' (default tag 'latest'). Returns (variant, manifest_dict) or
+    (None, [tried paths])."""
+    repo, _, tagname = tag.partition(":")
+    tagname = tagname or "latest"
+    parts = ["registry.ollama.ai", "library", repo, tagname]
+    tried = [os.path.join(store, v, *parts) for v in ("manifests-v2", "manifests")]
+    for variant, path in zip(("manifests-v2", "manifests"), tried):
+        if os.path.isfile(path):
+            try:
+                return variant, load_json(path)
+            except Exception as e:
+                return variant, {"_error": f"unreadable manifest {path}: {e}"}
+    return None, tried
 
 
-# Top-level Modelfile directives. A line starting with one of these ends any
-# open block (TEMPLATE/SYSTEM bodies, MESSAGE/ADAPTER/LICENSE blocks).
-_MODELFILE_DIRECTIVES = ("FROM", "TEMPLATE", "SYSTEM", "PARAMETER",
-                         "MESSAGE", "ADAPTER", "LICENSE")
-
-
-def _parse_modelfile_fields(text):
-    """Field-wise Modelfile parse for the model-identity comparison.
-
-    Only PARAMETER, TEMPLATE and SYSTEM are kept; comments and the FROM line
-    are ignored (the FROM reference differs laptop-vs-cluster by design: tag
-    vs Windows/Linux blob path). Lines starting with '#' INSIDE a block are
-    block content (the gpt-oss harmony template contains '# Tools' etc.), so
-    comment-skipping applies only at top level.
-
-    Returns {"PARAMETER": sorted list of parameter lines,
-             "TEMPLATE": template block string,
-             "SYSTEM": system block string}.
-    """
-    params = []
-    blocks = {"TEMPLATE": [], "SYSTEM": []}
-    cur = None  # None (top level) | "TEMPLATE" | "SYSTEM" | "_ignore"
-    for ln in text.split("\n"):
-        top = ln.split(" ", 1)[0]
-        if cur is None:
-            if not ln.strip() or ln.startswith("#"):
-                continue
-            if top == "PARAMETER":
-                params.append(ln.strip())
-            elif top in ("TEMPLATE", "SYSTEM"):
-                cur = top
-                blocks[cur].append(ln[len(top):].strip())
-            elif top in ("FROM", "MESSAGE", "ADAPTER", "LICENSE"):
-                cur = "_ignore"  # this directive and its body are not compared
-            continue
-        if top in _MODELFILE_DIRECTIVES:
-            # a new top-level directive ends the open block
-            if top == "PARAMETER":
-                params.append(ln.strip())
-                cur = None
-            elif top in ("TEMPLATE", "SYSTEM"):
-                cur = top
-                blocks[cur].append(ln[len(top):].strip())
-            else:
-                cur = "_ignore"
-            continue
-        if cur != "_ignore":
-            blocks[cur].append(ln)
-    return {"PARAMETER": sorted(params),
-            "TEMPLATE": "\n".join(blocks["TEMPLATE"]),
-            "SYSTEM": "\n".join(blocks["SYSTEM"])}
-
-
-def _print_modelfile_diffs(tag, diffs):
-    """Print one unified diff per differing Modelfile field (never post data —
-    these fields are model config: parameters + chat template)."""
-    for fld in ("PARAMETER", "TEMPLATE", "SYSTEM"):
-        if fld not in diffs:
-            continue
-        exp, live = diffs[fld]
-        print(f"[FAIL] {tag}: {fld} differs (laptop export vs model in the store):")
-        exp_lines = exp if isinstance(exp, list) else exp.split("\n")
-        live_lines = live if isinstance(live, list) else live.split("\n")
-        d = list(difflib.unified_diff(exp_lines, live_lines,
-                                      fromfile="laptop-export", tofile="store",
-                                      lineterm=""))
-        for ln in d[:60]:
-            print("    " + ln)
-        if len(d) > 60:
-            print(f"    … ({len(d) - 60} more diff lines)")
+def _digest_problems(expected, manifest):
+    """Exact digest comparison: config + every layer digest (in manifest
+    order) must equal the laptop's recorded digests. Returns a list of
+    human-readable problems (empty = exact match)."""
+    problems = []
+    got_config = ((manifest.get("config") or {}).get("digest")
+                  if isinstance(manifest.get("config"), dict) else None)
+    if got_config != expected["config"]:
+        problems.append(f"config digest: expected {expected['config']}, "
+                        f"got {got_config}")
+    got_layers = [l.get("digest") for l in manifest.get("layers", [])]
+    exp_layers = expected["layers"]
+    if got_layers != exp_layers:
+        for i in range(max(len(exp_layers), len(got_layers))):
+            if i >= len(got_layers):
+                problems.append(f"layer {i} MISSING from the store manifest: "
+                                f"expected {exp_layers[i]}")
+            elif i >= len(exp_layers):
+                problems.append(f"EXTRA layer {i} in the store: {got_layers[i]} "
+                                f"(the laptop manifest has {len(exp_layers)} "
+                                "layers)")
+            elif got_layers[i] != exp_layers[i]:
+                problems.append(f"layer {i}: expected {exp_layers[i]}, "
+                                f"got {got_layers[i]}")
+    return problems
 
 
 def _verify_one_model(tag, spec, ollama_bin, host):
-    """Verdict for one model, comparing ONLY what is in the ollama store
-    (OLLAMA_MODELS) against the exported laptop Modelfile + manifest. The
-    model is NEVER pulled or recreated; a wrong digest is a hard FAIL.
-    Prints a unified diff for every differing PARAMETER/TEMPLATE/SYSTEM field.
-    Returns a verdict dict (model config only — never confidential data)."""
-    out = _ollama(["show", "--modelfile", tag], ollama_bin, host)
-    mf_live = out.stdout or ""
-    if out.returncode != 0 or "FROM " not in mf_live:
-        return {"tag": tag, "digest": "", "digest_ok": False,
-                "modelfile_ok": False, "modelfile_diffs": [],
+    """Verdict for one model, verified by EXACT manifest-digest comparison:
+    the config and every layer digest in the cluster store's manifest
+    (manifests-v2 first, then manifests — the order ollama 0.40 reads them)
+    must equal the laptop's recorded digests in models_manifest.json. The
+    model is NEVER pulled or recreated; any mismatch is a hard FAIL.
+
+    (This replaces the earlier PARAMETER/TEMPLATE/SYSTEM text comparison:
+    the laptop's exported gpt-oss Modelfile is cp437-mojibake, and template
+    text cannot authenticate weights anyway — a rebuilt registry model with
+    the same template passed it. Digests authenticate config, template,
+    params and weights alike: each is a content-addressed blob.)"""
+    store = os.environ.get("OLLAMA_MODELS",
+                           "/users/arozovskaya/dweiner/ollama_models")
+    variant, manifest = _store_manifest(store, tag)
+    if variant is None:
+        return {"tag": tag, "digest_ok": False, "digest": "",
+                "digest_problems": [],
+                "manifest_variant": None,
                 "quantization": None, "quantization_ok": False, "ok": False,
-                "error": f"model {tag!r} not found in the ollama store: "
-                         + ((out.stderr or out.stdout or "").strip()[-300:])}
-    digest = _from_digest(mf_live)
-    with open(os.path.join(ASSETS, spec["modelfile"]), encoding="utf-8") as f:
-        mf_export = f.read()
-    live = _parse_modelfile_fields(mf_live)
-    export = _parse_modelfile_fields(mf_export)
-    diffs = {fld: (export[fld], live[fld])
-             for fld in ("PARAMETER", "TEMPLATE", "SYSTEM")
-             if live[fld] != export[fld]}
-    if diffs:
-        _print_modelfile_diffs(tag, diffs)
-    show = _ollama(["show", tag], ollama_bin, host).stdout
+                "error": f"no manifest for {tag!r} in the ollama store "
+                         f"({store}); looked in: " + "; ".join(manifest)}
+    if "_error" in manifest:
+        return {"tag": tag, "digest_ok": False, "digest": "",
+                "digest_problems": [], "manifest_variant": variant,
+                "quantization": None, "quantization_ok": False, "ok": False,
+                "error": manifest["_error"]}
+    problems = _digest_problems(spec["blobs"], manifest)
+    for p in problems:
+        print(f"[FAIL] {tag}: {p}")
+    show = _ollama(["show", tag], ollama_bin, host).stdout or ""
     quant = None
     for line in show.split("\n"):
         if "quantization" in line:
             quant = line.split()[-1]
-    digest_ok = bool(digest) and digest.startswith(spec["model_layer_digest_prefix"])
+    digest_ok = not problems
     quant_ok = quant == spec["quantization"]
-    return {"tag": tag, "digest": (digest or "")[:12] + "…",
-            "digest_ok": digest_ok, "modelfile_ok": not diffs,
-            "modelfile_diffs": sorted(diffs),
+    digest_head = ""
+    if digest_ok:
+        digest_head = spec["blobs"]["layers"][0][:12] + "…"
+    return {"tag": tag, "digest": digest_head,
+            "digest_ok": digest_ok,
+            "digest_problems": problems[:8],
+            "manifest_variant": variant,
             "quantization": quant, "quantization_ok": quant_ok,
-            "ok": digest_ok and not diffs and quant_ok}
+            "ok": digest_ok and quant_ok}
+
+
+# ── GPU placement confirmation (never CPU, never Vulkan) ─────────────────────
+
+def _descendants(root_pid, ppid_map):
+    """All descendants of root_pid (inclusive), given {pid: ppid}."""
+    kids = {}
+    for pid, ppid in ppid_map.items():
+        kids.setdefault(ppid, []).append(pid)
+    seen, stack = set(), [root_pid]
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        stack.extend(kids.get(pid, []))
+    return seen
+
+
+def _proc_ppid_map():
+    """{pid: ppid} from /proc (Linux; the cluster)."""
+    ppids = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/status", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("PPid:"):
+                        ppids[int(entry)] = int(line.split()[1])
+                        break
+        except OSError:
+            continue
+    return ppids
+
+
+def _norm_bus(bus):
+    """Normalize a PCI bus id so the two nvidia-smi queries agree
+    ('00000000:01:00.0' vs '0000:01:00.0')."""
+    return ":".join(p.lstrip("0") or "0" for p in bus.split(":"))
+
+
+def _nvidia_state():
+    """([(gpu_index, pid, used_mb)], None) from nvidia-smi: compute apps with
+    their bus id resolved to the gpu index. Raises on nvidia-smi failure."""
+    apps_raw = subprocess.run(
+        ["nvidia-smi", "--query-compute-apps=pid,gpu_bus_id,used_memory",
+         "--format=csv,noheader,nounits"], capture_output=True, text=True,
+        timeout=60)
+    idx_raw = subprocess.run(
+        ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
+        capture_output=True, text=True, timeout=60)
+    if apps_raw.returncode != 0 or idx_raw.returncode != 0:
+        raise RuntimeError("nvidia-smi query failed: "
+                           + (apps_raw.stderr or idx_raw.stderr).strip()[-200:])
+    bus_to_idx = {}
+    for line in idx_raw.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 2:
+            bus_to_idx[_norm_bus(parts[1])] = parts[0]
+    apps = []
+    for line in apps_raw.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 3:
+            pid, bus, mem = parts
+            try:
+                apps.append((bus_to_idx.get(_norm_bus(bus), "?"), int(pid),
+                             float(mem.split()[0])))
+            except ValueError:
+                continue
+    return apps
+
+
+def cmd_confirm_gpu(args):
+    """Hard pre-generation check for jobs B/C/D: the model must run on the
+    ASSIGNED physical GPU — never on CPU, never on Vulkan. Loads the model
+    once through our ollama server (a one-line test prompt), then verifies
+    via nvidia-smi that a descendant process of OUR server pid holds
+    >= --min_mb MB on exactly the assigned GPU, and that `ollama ps` reports
+    pure-GPU residency. Unloads the model afterwards."""
+    ollama_bin = os.environ.get("OLLAMA_BIN", "ollama")
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+    fails = []
+    r = _ollama(["run", args.tag, "Reply with the single word OK."],
+                ollama_bin, host, timeout=900)
+    if r.returncode != 0:
+        print(f"[FAIL] confirm_gpu: test generation failed for {args.tag}: "
+              f"{(r.stderr or r.stdout or '').strip()[-200:]}")
+        return 1
+    ps = _ollama(["ps"], ollama_bin, host).stdout or ""
+    proc_line = ""
+    for line in ps.split("\n"):
+        if line.startswith(args.tag.split(":")[0]) or args.tag in line:
+            proc_line = line
+    import re
+    parts = {label: pct for pct, label in
+             re.findall(r"(\d+)%\s+(GPU|CPU)", proc_line)}
+    gpu_pct = int(parts.get("GPU", "0") or 0)
+    cpu_pct = int(parts.get("CPU", "0") or 0)
+    if "GPU" not in proc_line or gpu_pct <= 0:
+        fails.append(f"ollama ps shows no GPU residency for {args.tag}: "
+                     f"{proc_line.strip()[-120:]!r}")
+    if cpu_pct > 0:
+        fails.append(f"ollama ps shows {cpu_pct}% CPU for {args.tag} "
+                     "(partial CPU offload is not allowed)")
+    try:
+        apps = _nvidia_state()
+    except Exception as e:
+        print(f"[FAIL] confirm_gpu: {e}")
+        _ollama(["stop", args.tag], ollama_bin, host)
+        return 1
+    try:
+        ppid_map = _proc_ppid_map()
+    except OSError as e:
+        print(f"[FAIL] confirm_gpu: cannot read /proc ({e}) — cluster-only check")
+        _ollama(["stop", args.tag], ollama_bin, host)
+        return 1
+    mine = [(idx, pid, mb) for idx, pid, mb in apps
+            if pid in _descendants(args.server_pid, ppid_map)]
+    on_assigned = [a for a in mine if str(a[0]) == str(args.gpu)]
+    elsewhere = [a for a in mine if str(a[0]) != str(args.gpu)]
+    _ollama(["stop", args.tag], ollama_bin, host)
+    if not on_assigned:
+        fails.append(f"no process of our ollama server (pid {args.server_pid}) "
+                     f"holds GPU memory on physical GPU {args.gpu} "
+                     f"(compute apps of our server: {mine or 'none'})")
+    else:
+        idx, pid, mb = max(on_assigned, key=lambda a: a[2])
+        if mb < args.min_mb:
+            fails.append(f"only {mb:.0f} MB on GPU {args.gpu} (pid {pid}) — "
+                         f"below the {args.min_mb} MB minimum; model not loaded?")
+        else:
+            print(f"[PASS] confirm_gpu: {args.tag} loaded with {mb:.0f} MB on "
+                  f"physical GPU {args.gpu} (runner pid {pid}, descendant of "
+                  f"server pid {args.server_pid}); ollama ps: "
+                  f"{gpu_pct}% GPU / {cpu_pct}% CPU")
+    if elsewhere:
+        fails.append(f"our ollama server also uses OTHER GPUs: {elsewhere} "
+                     "(isolation broken)")
+    if fails:
+        for f in fails:
+            print(f"[FAIL] confirm_gpu: {f}")
+        print("confirm_gpu result: FAIL — refusing to generate on CPU/Vulkan/"
+              "the wrong GPU")
+        return 1
+    print("confirm_gpu result: PASS")
+    return 0
 
 
 def cmd_ollama_setup(args):
@@ -544,16 +697,15 @@ def cmd_ollama_setup(args):
         print(f"[setup] verify-only: never pulls or recreates — using what is "
               f"in the store at {store}")
         verdict = _verify_one_model(tag, spec, ollama_bin, host)
-        for k in ("digest_ok", "modelfile_ok", "quantization_ok"):
+        for k in ("digest_ok", "quantization_ok"):
             print(f"[{'PASS' if verdict[k] else 'FAIL'}] {tag} {k}"
                   f" ({verdict.get(k.replace('_ok', ''))})")
+        print(f"[INFO] {tag} verified via {verdict.get('manifest_variant')} "
+              "manifest digests (config + all layers, exact)")
         if verdict.get("error"):
-            print(f"[FAIL] {tag} {verdict['error']}")
-        if not verdict["digest_ok"] and not verdict.get("error"):
-            print(f"[FAIL] {tag} layer digest is wrong — the store at {store} "
-                  "does not hold the laptop's model. This script never pulls "
-                  "or creates models; copy the blobs from the laptop "
-                  "(RUN_GPU.md section 5) and re-run.")
+            print(f"[FAIL] {tag} {verdict['error']} "
+                  "— copy the blobs from the laptop (RUN_GPU.md section 5) "
+                  "and re-run; models are never pulled or created here.")
         # GPU inference check: tiny generation, then read `ollama ps`
         if verdict["ok"]:
             print(f"[setup] test-loading {tag} for the GPU check…")
@@ -599,16 +751,20 @@ def cmd_verify_model(args):
         print(f"[FAIL] unknown tag {args.tag} (known: {list(manifest['models'])})")
         return 1
     verdict = _verify_one_model(args.tag, spec, ollama_bin, host)
-    for k in ("digest_ok", "modelfile_ok", "quantization_ok"):
+    for k in ("digest_ok", "quantization_ok"):
         print(f"[{'PASS' if verdict[k] else 'FAIL'}] {args.tag} {k}"
               f" ({verdict.get(k.replace('_ok', ''))})")
+    print(f"[INFO] {args.tag} verified via {verdict.get('manifest_variant')} "
+          "manifest digests (config + all layers, exact)")
     if verdict.get("error"):
-        print(f"[FAIL] {args.tag} {verdict['error']}")
+        print(f"[FAIL] {args.tag} {verdict['error']} "
+              "— copy the blobs from the laptop (RUN_GPU.md section 5); "
+              "models are never pulled or created by this run.")
     elif not verdict["digest_ok"]:
-        print(f"[FAIL] {args.tag} layer digest is wrong — the ollama store "
-              "(OLLAMA_MODELS) does not hold the laptop's model. Copy the "
-              "blobs from the laptop (RUN_GPU.md section 5); models are never "
-              "pulled or created by this run.")
+        print(f"[FAIL] {args.tag} store manifest digests do not match the "
+              "laptop's exactly (problems above) — copy the blobs from the "
+              "laptop (RUN_GPU.md section 5); models are never pulled or "
+              "created by this run.")
     print(f"verify_model result: {'PASS' if verdict['ok'] else 'FAIL'}")
     return 0 if verdict["ok"] else 1
 
@@ -685,16 +841,18 @@ def cmd_job_a(args):
     t0 = time.time()
     run_dir = args.run_dir
     os.makedirs(rel(os.path.join(run_dir, "jobA")), exist_ok=True)
-    cs = None
-    if not args.smoke:
-        score_with_scorer([GOLD_STRUCTURAL_JSON], "gprA_",
-                          os.path.join(run_dir, "jobA", "results.csv"),
-                          "[jobA] ")
-        s = metric_series(os.path.join(run_dir, "jobA", "results.csv"),
-                          "gprA_" + os.path.basename(GOLD_STRUCTURAL_JSON)[:-5],
-                          "post_mean_consistency_gold", 199)
-        cs = float(s.mean())
-        print(f"[jobA] CS (199 posts) = {cs:.6f} (expected {JOB_A_EXPECT['cs']})")
+    # Official CS scorer on the FULL gold_structural_newprompt file in BOTH
+    # modes: a 2-post submission cannot be scored by run.py, and the full file
+    # is the exact input behind the paper's 0.8706 — smoke compares it against
+    # 0.8706 +/- 0.001 as well. (Fidelity stays at 2 posts in smoke.)
+    score_with_scorer([GOLD_STRUCTURAL_JSON], "gprA_",
+                      os.path.join(run_dir, "jobA", "results.csv"),
+                      "[jobA] ")
+    s = metric_series(os.path.join(run_dir, "jobA", "results.csv"),
+                      "gprA_" + os.path.basename(GOLD_STRUCTURAL_JSON)[:-5],
+                      "post_mean_consistency_gold", 199)
+    cs = float(s.mean())
+    print(f"[jobA] CS (199 posts) = {cs:.6f} (expected {JOB_A_EXPECT['cs']})")
     fid_dir = os.path.join(run_dir, "jobA", "fidelity")
     cmd = [sys.executable, "pipelines/abcd_fidelity.py",
            "--post_data", "post_data.csv",
@@ -711,10 +869,15 @@ def cmd_job_a(args):
     print(f"[jobA] fidelity F1 = {f1:.6f} over {n_fid} posts "
           f"(expected {JOB_A_EXPECT['f1']})")
 
+    cs_off = abs(cs - JOB_A_EXPECT["cs"]) > JOB_A_TOL["cs"]
     if args.smoke:
-        status = "smoke-ok" if n_fid == 2 else "smoke-fail"
+        status = "smoke-ok" if (n_fid == 2 and not cs_off) else "smoke-fail"
+        if cs_off:
+            print(f"[jobA] SMOKE CS off by more than {JOB_A_TOL['cs']}: "
+                  f"{cs:.6f} vs {JOB_A_EXPECT['cs']}")
+        if n_fid != 2:
+            print(f"[jobA] SMOKE fidelity rows: {n_fid} (expected 2)")
     else:
-        cs_off = abs(cs - JOB_A_EXPECT["cs"]) > JOB_A_TOL["cs"]
         f1_off = abs(f1 - JOB_A_EXPECT["f1"]) > JOB_A_TOL["f1"]
         if not cs_off and not f1_off:
             status = "ok"
@@ -1047,6 +1210,7 @@ def _read_json(path):
 def cmd_summary(args):
     import pandas as pd
     rd = args.run_dir
+    marker = args.marker_suffix
     lines = [f"# GPU run summary — {os.path.basename(rd.rstrip('/'))}",
              f"generated {time.strftime('%Y-%m-%d %H:%M:%S')} (aggregate "
              "numbers only)", ""]
@@ -1054,13 +1218,20 @@ def cmd_summary(args):
     def sec(title):
         lines.extend(["", f"## {title}"])
 
+    def job_done(job):
+        return os.path.isfile(os.path.join(rd, "logs", job + marker))
+
     def job_line(job):
         j = _read_json(os.path.join(rd, f"job{job}_result.json"))
+        done = job_done(job)
         if j is None:
-            return f"- job {job}: not run"
+            return f"- job {job}: {'done' if done else 'not run'}"
         rt = j.get("runtime_s")
-        return f"- job {job}: status **{j['status']}**" + \
+        line = f"- job {job}: status **{j['status']}**" + \
                (f", {rt:.0f}s" if rt else "")
+        if not done:
+            line += " — INCOMPLETE (no done marker)"
+        return line
 
     setup = _read_json(os.path.join(rd, "ollama_setup_report.json"))
     if setup:
@@ -1091,7 +1262,7 @@ def cmd_summary(args):
     b = _read_json(os.path.join(rd, "jobB_result.json"))
     if b and b.get("cs") is not None:
         sec("B — generation check")
-        lines.append(f"- CS {b['cs']} vs {b['expected_cs']} (tol 0.005); "
+        lines.append(f"- CS {b['cs']} vs {b.get('expected_cs')} (tol 0.005); "
                      f"generation {b.get('generation_runtime_s', '?')}s")
 
     try:
@@ -1164,10 +1335,46 @@ def cmd_summary(args):
                          f"CS {r['CS']} ({'match' if r['CS_match'] else 'CHANGED'}), "
                          f"CT {r['CT']} ({'match' if r['CT_match'] else 'CHANGED'})")
 
+    # Smoke verdict: one line at the very end. Every job A-F must have its
+    # .smoke_done marker (written only after output-count verification);
+    # skipped/failed jobs are named with the reason.
+    verdict = None
+    if marker == ".smoke_done":
+        problems = []
+        b = _read_json(os.path.join(rd, "jobB_result.json"))
+        for job in "ABCDEF":
+            if job_done(job):
+                continue
+            j = _read_json(os.path.join(rd, f"job{job}_result.json"))
+            why = None
+            if job in "BC" and os.path.exists(
+                    os.path.join(rd, "logs", "skip_B_C.model")):
+                why = "skipped: qwen model check failed"
+            elif job == "D" and os.path.exists(
+                    os.path.join(rd, "logs", "skip_D.model")):
+                why = "skipped: gpt-oss:20b model check failed"
+            elif job == "C" and b is not None \
+                    and b.get("status") == "cs-off-skip-C":
+                why = "skipped: job B CS not within 0.005 of 0.8706"
+            elif job == "C" and b is not None \
+                    and b.get("status") not in (None, "ok", "smoke-ok"):
+                why = f"skipped: job B status {b.get('status')}"
+            elif job == "F" and not job_done("C"):
+                why = "skipped: job C not completed"
+            if why is None:
+                why = (f"not completed (status: {j['status']})" if j
+                       else "not run")
+            problems.append(f"{job} ({why})")
+        verdict = ("SMOKE PASS" if not problems
+                   else "SMOKE FAIL: " + "; ".join(problems))
+        lines.extend(["", f"**{verdict}**"])
+
     out = os.path.join(rd, "SUMMARY.md")
     with open(rel(out), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"wrote {out}")
+    if verdict is not None:
+        print(verdict)
     return 0
 
 
@@ -1253,6 +1460,20 @@ def main():
 
     sp = sub.add_parser("summary")
     sp.add_argument("--run_dir", required=True)
+    sp.add_argument("--marker_suffix", default=".done",
+                    help="'.done' (full run) or '.smoke_done' (smoke run); "
+                         "drives the done/not-run lines and the SMOKE verdict")
+
+    sp = sub.add_parser("confirm_gpu")
+    sp.add_argument("--tag", required=True,
+                    help="ollama model tag to test-load")
+    sp.add_argument("--gpu", required=True,
+                    help="assigned PHYSICAL gpu index (CUDA_VISIBLE_DEVICES)")
+    sp.add_argument("--server_pid", type=int, required=True,
+                    help="pid of OUR ollama server (from pids/ollama_*.pid)")
+    sp.add_argument("--min_mb", type=float, default=4000,
+                    help="minimum GPU memory the model must hold on the "
+                         "assigned GPU")
 
     sp = sub.add_parser("clean_submissions")
     sp.add_argument("--prefixes", default="gprA_,gprB_,gprC_,gprF_")
@@ -1261,6 +1482,7 @@ def main():
     fn = {"preflight": cmd_preflight,
           "ollama_setup": cmd_ollama_setup,
           "verify_model": cmd_verify_model,
+          "confirm_gpu": cmd_confirm_gpu,
           "job_a": cmd_job_a,
           "job_b_score": cmd_job_b_score,
           "verify_conditions": cmd_verify_conditions,

@@ -49,15 +49,29 @@ scp scripts/rebuttal/t10_rebuild_newprompt.py `
     <cluster>:/users/arozovskaya/dweiner/CLPsych_Critique/scripts/rebuttal/
 ```
 
-The two Modelfiles are exported from the **laptop's** ollama (parameters,
-template, system prompt). The cluster models are **verified** against them —
-digest, quantization, and the PARAMETER/TEMPLATE/SYSTEM fields (the FROM line
-is ignored: tag vs blob path differs by design). The run **never pulls or
-creates a model**: `OLLAMA_MODELS` must already contain the laptop's blobs
-(copy them per §5 if the store is empty; a wrong digest is a hard FAIL).
-Expected: `qwen2.5-14b-instruct` model-layer digest `sha256:2e9883b6fbab…`,
-Q4_K_M, `num_ctx 16384`; `gpt-oss:20b` `sha256:e7b273f96360…`, MXFP4; ollama
-version laptop `0.40.26`.
+The two Modelfiles are exported from the **laptop's** ollama — **reference
+only** (the gpt-oss one is cp437-mojibake; it is no longer compared). Models
+are verified by **exact manifest-digest comparison**: the config and every
+layer digest in the cluster store's manifest (ollama 0.40 reads
+`manifests-v2/` first, then `manifests/` — the verification does the same)
+must equal the laptop's digests recorded in
+`scripts/gpu_run_assets/models_manifest.json`, plus the quantization check.
+The run **never pulls or creates a model**: `OLLAMA_MODELS` must already
+contain the laptop's blobs (copy them per §5 if the store is empty; any
+digest mismatch is a hard FAIL). Expected: `qwen2.5-14b-instruct` weights
+layer `sha256:2e9883b6fbab…`, Q4_K_M; `gpt-oss:20b` weights layer
+`sha256:e7b273f96360…`, MXFP4; ollama version laptop `0.40.26`.
+
+Every ollama server this run starts is **CUDA-only**: `OLLAMA_VULKAN=0`
+(0.40.26 boolean env, verified against the binary — Vulkan ignored
+CUDA_VISIBLE_DEVICES and saw all 8 GPUs), `OLLAMA_NOPRUNE=1` (never prune
+the hand-copied store), `OLLAMA_DEBUG=1` (so the `library=CUDA` device line
+is logged). If the server log shows no `library=CUDA` device within 90 s of
+startup (first start can hit the GPU-discovery watchdog timeout), the server
+is restarted, up to 3 tries, then the job fails — the run never proceeds on
+CPU or Vulkan. Before B, C and D generate anything, `confirm_gpu` loads the
+model once and proves via nvidia-smi that a process of OUR server holds the
+model's memory on exactly the assigned physical GPU (4 for B/C, 5 for D).
 
 ### 1b. Gitignored data inputs (skip any that already exist on the cluster —
 preflight hashes will tell you if a copy is stale)
@@ -122,9 +136,13 @@ bash scripts/run_all_gpu.sh --preflight
 ```
 
 Checks: all 32 input files present + hash-exact · 199 dev posts / 40 annotation
-posts / 4 systems × 40 summaries · ollama binary + version · model store
+posts / 4 systems × 40 summaries · **every third-party package jobs A–F import
+(12 of them, incl. the official scorer's torch/transformers/bert_score and
+vllm — all reported together; llama_cpp is deliberately NOT required)** ·
+ollama binary + version · model store
 writable · ports free · GPUs 4/5 present · ≥50 GB disk · gpt-oss-120b weights +
-NLI model in HF_HOME (offline) · nltk punkt · cluster_env.sh.
+NLI model **and mpnet embedding model** in HF_HOME (offline) · nltk punkt ·
+cluster_env.sh.
 **Every check must PASS** (a version-difference warning is reported, not fatal).
 
 ### 2.3 Smoke run (2 items per job, own directory)
@@ -133,15 +151,17 @@ NLI model in HF_HOME (offline) · nltk punkt · cluster_env.sh.
 bash scripts/run_all_gpu.sh --smoke
 ```
 
-~30–40 min (dominated by the one 120b model load; no model is ever
+~35–45 min (dominated by the one 120b model load and job A's official-scorer
+run; no model is ever
 downloaded — the store must already contain the laptop blobs, §1a/§5). Writes
 `outputs/gpu_smoke_<ts>/`; never touches `outputs/gpu_run_current` and never
-creates markers the full run could read. Smoke specifics: A = fidelity on 2
-posts (the 2025 scorer cannot score a 2-post submission — its full path is
-exercised by job A itself, which is only ~5 min); B = generate gold/structural
+creates markers the full run could read. Smoke specifics: A = **official CS
+scorer on the FULL gold_structural_newprompt file (compared with 0.8706 ±
+0.001) + fidelity on 2 posts**; B = generate gold/structural
 for 2 posts (no scoring); C = `random_semantic` for 2 posts (no scoring);
 D = 2 judgments; E = seed 1 with 2 items + the seed-0 assembly; F = gold-summary
-evidence copy scored in full.
+evidence copy scored in full. The run ends with exactly one line:
+`SMOKE PASS`, or `SMOKE FAIL: <each failed or skipped job with its reason>`.
 
 ### 2.4 Full run
 
@@ -216,12 +236,12 @@ these folders unchanged.
 
 | Step | Good result |
 |---|---|
-| preflight | all `[PASS]`; ollama versions equal (else a WARN line — digests are the hard check) |
-| setup | both models: digest/modelfile/quantization PASS + `runs on the GPU`; report written to `ollama_setup_report.json` (verify-only — never pulls or creates; a wrong digest is a hard FAIL telling you to copy the laptop blobs) |
-| A | status **ok**: CS = 0.8706 ± 0.001, Fidelity F1 = 0.514 ± 0.001 (199 posts each). If F1 is off by <0.005 the run STOPS and prints both numbers for your decision; anything worse stops everything |
-| B | CS within 0.005 of 0.8706 (status ok); `ollama ps` shows GPU; generation time recorded. If CS is off → `cs-off-skip-C` and the log says so clearly |
+| preflight | all `[PASS]`; ollama versions equal (else a WARN line — digests are the hard check); all 12 packages importable |
+| setup | both models: manifest-digest PASS (config + every layer, exact; `manifests-v2` read first, then `manifests`) + quantization PASS + `runs on the GPU`; report written to `ollama_setup_report.json` (verify-only — never pulls or creates; any mismatch is a hard FAIL telling you to copy the laptop blobs) |
+| A | status **ok** (full) / **smoke-ok** (smoke): CS = 0.8706 ± 0.001 on the full 199-post file in BOTH modes; Fidelity F1 = 0.514 ± 0.001 over 199 posts (full; 2 posts in smoke without an F1 comparison). If F1 is off by <0.005 the run STOPS and prints both numbers for your decision; anything worse stops everything |
+| B | CS within 0.005 of 0.8706 (status ok); `ollama ps` shows GPU; `confirm_gpu` proves the model on physical GPU 4; generation time recorded. If CS is off → `cs-off-skip-C` and the log says so clearly |
 | C | `verify_conditions`: 8 × `[PASS] … 199 entries, 199 one-shot summaries`; scorer output has 8 teams × 199; t10 rebuild prints the 6×3 grid and asserts 18 cells |
-| D | `verify_judge_csv`: 160 ratings (4 × 40); all-NaN (parse-failure) rows ≈ 0 per system (cut-off outputs are not recorded by `llm_judge.py`; parse failures are) |
+| D | `verify_judge_csv`: 160 ratings (4 × 40); `confirm_gpu` proves gpt-oss:20b on physical GPU 5; all-NaN (parse-failure) rows ≈ 0 per system (cut-off outputs are not recorded by `llm_judge.py`; parse failures are) |
 | E | hashcheck: **160/160 match, 160 reusable from J4, 0 to generate** (the local verification already produced exactly this); seeds 1/2 = 160 ratings each with few unparsed/truncated; settings check PASS (identical to J4 except seed + tensor parallel size, both recorded in `SUMMARY.md`) |
 | F | 11 systems scored; CS/CT `match` everywhere (tolerance 1e-4; any `CHANGED` is reported, never silently); EA(evidence) values appear for all systems except Empty (NA by construction — empty summaries have no evidence-variant rows); `jobF/ea_results.csv` written |
 | SUMMARY.md | status + runtime per job, CS/F1 per condition, judge parse failures/truncations per system and seed, EA values — aggregate numbers only |
@@ -273,12 +293,31 @@ these folders unchanged.
   Then re-run `bash scripts/run_all_gpu.sh` — setup re-verifies, and any skip
   file left by an earlier failure clears automatically once the model passes.
 
+- **Wrong registry model in the store** (the 2026-12-26 incident: a
+  registry-pulled `gpt-oss:20b` had weights `8ecb5d4ad617…` instead of the
+  laptop's `e7b273f96360…`, yet the old template-text check PASSED): template
+  text cannot authenticate weights — a rebuilt registry model carries the
+  same harmony template, and a model (re)created from our exported Modelfile
+  matches it textually by construction, mojibake included. The
+  manifest-digest comparison now in force catches any such swap: the config
+  and every layer digest must equal the laptop's exactly. Fix: empty the
+  store entry and copy the laptop blobs (snippet above).
+
+- **No `library=CUDA` in the server log, or the GPU-discovery watchdog timed
+  out on the first start**: the server is restarted automatically (up to 3
+  tries), then the job fails — the run never generates on CPU or Vulkan. If
+  it persists, check `nvidia-smi` and that no Vulkan backend is visible (the
+  cluster's `lib/ollama/vulkan` was moved away for this reason; every server
+  we start also gets `OLLAMA_VULKAN=0`).
+- **Model on the wrong GPU**: `confirm_gpu` (before B/C/D generate) proves
+  via nvidia-smi that a process of our own server holds the model's memory on
+  exactly the assigned physical GPU, and fails the job otherwise (skip file
+  for B/C/D as with a digest failure).
+
 - **nltk punkt missing** (run.py fails at import): `python -c "import nltk; nltk.download('punkt_tab')"`
   (downloads to NLTK_DATA; internet is reachable).
 - **ollama version differs** from 0.40.26: reported by preflight/setup as a
-  WARN; the digest + Modelfile comparison is the authoritative check. If the
-  gpt-oss template differs after a version change, setup recreates the model
-  from the exported laptop Modelfile automatically.
+  WARN; the manifest-digest comparison is the authoritative check.
 - **Setup partially failed** (e.g. only gpt-oss digest wrong): the run skips
   only the affected jobs (B+C for qwen, D for gpt-oss) and writes
   `logs/skip_*.model`; setup is retried on the next invocation — once the

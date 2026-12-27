@@ -1,12 +1,17 @@
 {
   "local_ollama_version": "0.40.26",
+  "note": "blobs = the laptop's manifest digests (config + layers, in manifest order) read from C:/Users/owner/.ollama/models/manifests (the laptop has no manifests-v2 entries for these models). Verification compares the cluster store's manifest EXACTLY against these digests: manifests-v2 is read first, then manifests, mirroring ollama 0.40. The exported Modelfiles alongside this file are reference-only (the gpt-oss one is cp437-mojibake; do not text-compare).",
   "models": {
     "qwen2.5-14b-instruct": {
       "tag": "qwen2.5-14b-instruct",
-      "pull_tag": "qwen2.5:14b-instruct",
       "modelfile": "modelfile_qwen2.5-14b-instruct",
-      "modelfile_body_sha256": "4cd9d4a1754d95e667c5e14055e6c5c1b58a2cce3b97c41fac2200337a2b9c31",
-      "model_layer_digest_prefix": "2e9883b6fbab",
+      "blobs": {
+        "config": "sha256:f2c5460218bc79713ce668286dbac809f1c6da9de5d305cc071e9b54167315af",
+        "layers": [
+          "sha256:2e9883b6fbab2b64b41eb3d4a6baebbc991063689b7c5e15b46dea161995a32c",
+          "sha256:58e1b82a691f46c155e57be607f1031930ea0cccc22daf4447f91d360f74b2d2"
+        ]
+      },
       "quantization": "Q4_K_M",
       "used_by_jobs": [
         "B",
@@ -15,10 +20,16 @@
     },
     "gpt-oss:20b": {
       "tag": "gpt-oss:20b",
-      "pull_tag": "gpt-oss:20b",
       "modelfile": "modelfile_gpt-oss-20b",
-      "modelfile_body_sha256": "178837ecc161b8514681f199c6448c11b28e801d81bc3e3bc29191243dd29de9",
-      "model_layer_digest_prefix": "e7b273f96360",
+      "blobs": {
+        "config": "sha256:776beb3adb235076157cfea408b8ea2a2d25eae99d7f5da997f607f6b69fa0fa",
+        "layers": [
+          "sha256:e7b273f9636059a689e3ddcab3716e4f65abe0143ac978e46673ad0e52d09efb",
+          "sha256:fa6710a93d78da62641e192361344be7a8c0a1c3737f139cf89f20ce1626b99c",
+          "sha256:f60356777647e927149cbd4c0ec1314a90caba9400ad205ddc4ce47ed001c2d6",
+          "sha256:d8ba2f9a17b3bbdeb5690efaa409b3fcb0b56296a777c7a69c78aa33bbddf182"
+        ]
+      },
       "quantization": "MXFP4",
       "used_by_jobs": [
         "D"
