@@ -376,12 +376,15 @@ job_b() {
 
 job_c() {
     if [ -f "$WORKDIR/logs/skip_B_C.model" ]; then log "job C SKIPPED (qwen model check failed)"; return 0; fi
+    # job B is marked done even when its status is cs-off-skip-C, so the
+    # status must be checked BEFORE the marker check (is_done B).
+    local b_status
+    b_status="$("$PY" -c "import json;print(json.load(open('$WORKDIR/jobB_result.json'))['status'])" 2>/dev/null || echo unknown)"
+    if [ "$DRY_RUN" = "0" ] && [ "$b_status" = "cs-off-skip-C" ]; then
+        log "job C SKIPPED: job B CS was not within 0.005 of 0.8706"
+        return 0
+    fi
     if ! is_done B; then
-        status="$("$PY" -c "import json;print(json.load(open('$WORKDIR/jobB_result.json'))['status'])" 2>/dev/null || echo unknown)"
-        if [ "$DRY_RUN" = "0" ] && [ "$status" = "cs-off-skip-C" ]; then
-            log "job C SKIPPED: job B CS was not within 0.005 of 0.8706"
-            return 0
-        fi
         if [ "$DRY_RUN" = "0" ]; then
             log "job C SKIPPED: job B has not completed successfully"
             return 0
@@ -524,7 +527,7 @@ job_d() {
     unset OLLAMA_HOST OLLAMA_MODELS
     if is_smoke; then
         xrun "$PY" "$HELPERS" verify_judge_csv --path "$WORKDIR/judge20b/llm_judge_per_summary.csv" \
-            --expected 8 --per_system 2 --n_systems 1
+            --expected 8 --per_system 2 --n_systems 4
     else
         xrun "$PY" "$HELPERS" verify_judge_csv --path "$WORKDIR/judge20b/llm_judge_per_summary.csv" \
             --expected 160

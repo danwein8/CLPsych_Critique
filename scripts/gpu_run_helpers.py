@@ -716,7 +716,12 @@ def cmd_ollama_setup(args):
             for line in ps.split("\n"):
                 if line.startswith(tag.split(":")[0]) or tag in line:
                     processor = line
-            has_gpu = "GPU" in processor and "0% GPU" not in processor
+            # parse the PROCESSOR column percentages ("100% GPU" contains
+            # the substring "0% GPU" — a substring test would fail on it)
+            import re
+            pcts = {label: int(pct) for pct, label in
+                    re.findall(r"(\d+)%\s+(GPU|CPU)", processor)}
+            has_gpu = pcts.get("GPU", 0) > 0 and pcts.get("CPU", 0) == 0
             verdict["gpu_processor_line"] = processor.strip()[-120:]
             verdict["gpu_ok"] = has_gpu
             print(f"[{'PASS' if has_gpu else 'FAIL'}] {tag} runs on the GPU "
@@ -818,21 +823,37 @@ def score_with_scorer(paths, prefix, results_out, log_prefix=""):
               f"({len(now)} files, verified)")
 
 
-def metric_series(results_csv, team, metric, expected_n):
+def metric_series(results_csv, team, metric, expected_n, submission_id=None):
     import pandas as pd
     df = pd.read_csv(rel(results_csv))
     m = df[(df["team_name"] == team) & (df["metric"] == metric)]
+    if submission_id is not None:
+        m = m[m["submission_id"] == submission_id]
     if len(m) != expected_n:
         raise SystemExit(f"expected {expected_n} rows for team={team} "
-                         f"metric={metric} in {results_csv}, got {len(m)}")
+                          f"metric={metric} in {results_csv}, got {len(m)}")
     return m.set_index("post_id")["value"]
 
 
-def metric_rows(results_csv, team, metric):
+def metric_rows(results_csv, team, metric, submission_id=None):
     """Rows for a metric that may legitimately be absent (EA for Empty)."""
     import pandas as pd
     df = pd.read_csv(rel(results_csv))
-    return df[(df["team_name"] == team) & (df["metric"] == metric)]
+    m = df[(df["team_name"] == team) & (df["metric"] == metric)]
+    if submission_id is not None:
+        m = m[m["submission_id"] == submission_id]
+    return m
+
+
+def scorer_team_and_submission(staged_stem):
+    """Mirror the scorer's parse_filename (run.py): a stem with exactly two
+    '_' separated parts is team + submission_id; anything else is stored
+    under the FULL stem as both. E.g. gprF_constant-timeline -> team 'gprF',
+    submission 'constant-timeline'; gprF_baseline_constant -> full stem."""
+    eles = staged_stem.split("_")
+    if len(eles) == 2:
+        return eles[0], eles[1]
+    return staged_stem, staged_stem
 
 
 # ── job A: scoring check ─────────────────────────────────────────────────────
@@ -1040,12 +1061,15 @@ def cmd_job_f(args):
     rows = []
     for name, src in systems:
         stem = os.path.basename(src)[:-5]
-        team = "gprF_" + stem
+        team, subm = scorer_team_and_submission("gprF_" + stem)
         cs = float(metric_series(results_csv, team,
-                                 "post_mean_consistency_gold", 199).mean())
+                                 "post_mean_consistency_gold", 199,
+                                 submission_id=subm).mean())
         ct = float(metric_series(results_csv, team,
-                                 "post_max_contradiction_gold", 199).mean())
-        ea_rows = metric_rows(results_csv, team, "post_max_entailment_evidence")
+                                 "post_max_contradiction_gold", 199,
+                                 submission_id=subm).mean())
+        ea_rows = metric_rows(results_csv, team, "post_max_entailment_evidence",
+                              submission_id=subm)
         ea = float(ea_rows["value"].mean()) if len(ea_rows) else None
         exp_cs, exp_ct = EA_EXPECTED_CS_CT[stem]
         row = {"system": name, "stem": stem,
